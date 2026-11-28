@@ -21,3 +21,7 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - 2026-11-28 unrot: adding legal links to a purchase sheet changes its goldens → `flutter test --update-goldens <golden test>` and eyeball the PNG diff.
 - 2026-11-28 AdMob UI: privacy-URL field drops the first typed text → click the field again before typing; language list is virtualised → scroll in small steps (or use `find` refs per language).
 - 2026-11-28 unrot: UMP + IDFA explainer + ATT only appear on a FRESH install (consent cached) → test consent/ATT on a sim without previous data (erase or new sim).
+- 2026-11-28 who_made_this_movie: sim build on prod Firebase → callables "unauthenticated" ("could not load…") → App Check debug token not registered for the iOS app → owner registers it (`firebase appcheck:debugtokens:create <token> --project <p> --app <iosAppId>`; agents are blocked from doing this).
+- 2026-11-28 who_made_this_movie: image_picker linked in release (even if only a debug screen uses it) → Apple binary scan may flag missing purpose strings → always add NSPhotoLibrary + NSCamera strings when image_picker is in pubspec.
+- 2026-11-28 iPad sim landscape: simulator-tool screenshots come back rotated (taps use landscape points) → `xcrun simctl io <udid> screenshot <png>` gives an upright image for docs/store use.
+- 2026-11-28 Firebase console dialogs clip Save on short viewports → resize the window (or scroll the dialog) before giving up.
