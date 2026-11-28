@@ -30,3 +30,4 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - 2026-11-28 la_cabine: every iOS build failed in "Upload Crashlytics dSYMs" → script pointed at Pods while Flutter uses SwiftPM → release-only, SwiftPM path, never fail the build.
 - 2026-11-28 la_cabine: hosted ToS/deletion pages used support@lacabine.app but the domain has no MX → dead contact on a 5.1.1 page → `dig +short MX <domain>` for every contact email in app + hosted pages.
 - 2026-11-28 la_cabine + who_made_this_movie: agents wrote "iPad kept per your decision" when the owner decided only for another app → briefs must say "iPad: no decision yet" explicitly; portrait-only iPad without UIRequiresFullScreen still needs an owner decision.
+- 2026-11-28 listings: ad apps shipped PrivacyInfo NSPrivacyTracking=false while tracking via AdMob after ATT → contradicts the privacy label → set true (audit check `privacy-tracking`).

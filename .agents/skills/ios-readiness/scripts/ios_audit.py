@@ -473,6 +473,10 @@ def main():
                 f"NSPrivacyTracking={xd.get('NSPrivacyTracking')}, "
                 f"{len(xd.get('NSPrivacyAccessedAPITypes', []))} accessed API types, "
                 f"{len(xd.get('NSPrivacyCollectedDataTypes', []))} collected data types", "")
+            if has("google_mobile_ads") and pl("NSUserTrackingUsageDescription") and not xd.get("NSPrivacyTracking"):
+                add("privacy-tracking", "WARN", "App tracks (AdMob + ATT) but PrivacyInfo says NSPrivacyTracking=false",
+                    "ios/Runner/PrivacyInfo.xcprivacy",
+                    "Set NSPrivacyTracking true and answer 'used for tracking' in the App Privacy label")
         except Exception as e:  # noqa
             add("privacy-manifest", "FAIL", "PrivacyInfo.xcprivacy unreadable", str(e), "Fix plist syntax")
         if "PrivacyInfo.xcprivacy" not in pbx_text:
