@@ -1,0 +1,147 @@
+---
+name: app-store-release
+description: Take one of the owner's Flutter apps from "iOS-ready" to "approved on the App Store" with the `asc` CLI - Apple Developer account and API key setup, bundle ID + signing, App Store Connect app record, `flutter build ipa` + upload, TestFlight, listing metadata / screenshots / privacy label / age rating / DSA, pre-submit validation, submit for review, review monitoring and rejection handling. Orchestrates the vendored asc-* skills for Flutter. Use for "submit to the App Store", "upload to TestFlight", "App Store Connect", "release iOS version", "Apple rejected my app", "check review status". Run ios-readiness first.
+---
+
+# App Store release (Flutter + asc)
+
+Read first, every run:
+- `LESSONS.md` (this folder) and `../ios-readiness/LESSONS.md`.
+- `references/process.md` — the whole pipeline explained (for the owner's learning; keep it current).
+- `../ios-readiness/references/review-rules.md` — rejection rules.
+- In the app repo: `docs/app-store/STATUS.md` (per-app state). Resume from it.
+
+Prerequisite: `ios-readiness` done for this app (no FAIL in its audit).
+
+The vendored `asc-*` skills (rorkai, MIT, see flutterforge
+`docs/vendored-asc-skills.md`) hold the exact CLI syntax. Load the one named
+in each step instead of guessing flags; `asc <cmd> --help` is the final word.
+
+## Hard rules
+
+- **Never** handle the API `.p8` key contents, Apple ID password or 2FA codes.
+  The owner creates the key and puts the file on disk; the agent only uses its
+  path and IDs.
+- Use `--dry-run` first on every mutating `asc` command that supports it.
+- Ask the owner before: creating the app record, uploading a build, adding
+  external testers, submitting for review, releasing. One approval = one action.
+- Privacy label, age rating and DSA answers are legal declarations: the agent
+  drafts them from code evidence; the owner confirms each answer.
+- Never commit signing material, API keys or `GoogleService-Info.plist`
+  changes for a temporary bundle id.
+
+## Model routing
+
+| Work | Who |
+| --- | --- |
+| asc commands, status polling, ID lookups | main session (cheap, short) or `haiku` |
+| metadata copy, release notes, localisation | `sonnet` with `asc-metadata-sync` / `asc-localize-metadata` + `play-store-aso` copy as source |
+| screenshots | `play-store-screenshots` skill (App Store sizes), `asc-screenshot-resize` to validate |
+| privacy label / age rating draft from code | `sonnet`, reviewed by main session |
+| rejection analysis | `opus` (main) |
+
+## Phase 0 — account (once, owner)
+
+1. Enroll as individual at <https://developer.apple.com/programs/enroll/> (99 USD/yr, legal name = seller name, 2FA on). Wait for approval email.
+2. App Store Connect → Business: accept **Free Apps** agreement; for RevenueCat/IAP also **Paid Apps** agreement + tax + bank. Declare **DSA trader status** (Business → Compliance).
+3. API key: Users and Access → Integrations → App Store Connect API → Team key, role **App Manager** (Admin only if creating certificates fails). Download `AuthKey_<KEYID>.p8` once to `~/.appstoreconnect/private_keys/` (chmod 600). Note Key ID + Issuer ID.
+4. Install and log in:
+
+```bash
+brew install asc
+asc telemetry disable
+asc auth login            # owner runs it: key id, issuer id, path to .p8 (stored in Keychain)
+asc auth status --validate
+```
+
+Record "Phase 0 done" in LESSONS.md with any surprise (delays, prompts).
+
+## Phase 1 — per-app identity (once per app)
+
+Load `asc-signing-setup`, `asc-app-create-ui`, `asc-id-resolver`.
+
+1. Bundle ID: use the one in `ios/Runner.xcodeproj` (Runner target). Register it (`asc bundle-ids create … --platform IOS`); add capabilities the app uses (In-App Purchase, Sign in with Apple, Push…). If the id was claimed by another team, pick a new one and update Xcode + Firebase iOS app + RevenueCat + AdMob.
+2. Signing: set `DEVELOPMENT_TEAM` to the paid team in the Runner target, automatic signing. Let Xcode/`-allowProvisioningUpdates` create the distribution cert + profile (simplest); `asc-signing-setup` for manual control.
+3. App record (no public API): `asc-app-create-ui` browser flow, owner signs in. Name ≤ 30 chars, primary language, bundle id, SKU = bundle id. Verify with `asc apps list`.
+4. App info: category, content rights (third-party content? film data, posters → yes + rights), privacy policy URL, support URL (must load).
+5. Write the ASC app id into `docs/app-store/STATUS.md`.
+
+## Phase 2 — build + upload
+
+```bash
+cd <app>
+# bump pubspec build number (+N) — must be higher than any uploaded build
+flutter build ipa --release
+ls build/ios/ipa/*.ipa
+```
+
+Load `asc-build-lifecycle` + `asc-testflight-orchestration`. Upload with
+`asc builds upload … --wait` (or `xcrun altool --upload-app` / Transporter).
+Processing takes ~5-30 min; the export-compliance prompt disappears when
+`ITSAppUsesNonExemptEncryption` is set.
+
+If `flutter build ipa` fails at export ("requires a provisioning profile"),
+open `build/ios/archive/Runner.xcarchive` in Xcode Organizer → Distribute once;
+later builds work. Log it.
+
+## Phase 3 — TestFlight
+
+- Internal group (owner's Apple ID): immediate, no review. Install TestFlight on the iPhone, test the **release** build: purchases in sandbox (RevenueCat), Sign in with Apple, real ads fill (careful: never click own ads), ATT prompt, deep links.
+- External group / public link: first build goes through Beta App Review (~1 day). Needs What to Test text, beta contact email, privacy policy.
+- Crashes/feedback: `asc-crash-triage`.
+
+## Phase 4 — listing
+
+Directory per app: `<app>/docs/app-store/metadata/` (pulled/pushed by
+`asc metadata pull|push`, see `asc-metadata-sync`). Start from the Play listing
+(`play-store-aso` output) but rewrite for App Store fields:
+
+| Field | Limit | Note |
+| --- | --- | --- |
+| Name | 30 | brand + key term |
+| Subtitle | 30 | no repeat of name words |
+| Keywords | 100 | comma, no spaces, no name/subtitle words, no plurals dupes (`asc-aso-audit`) |
+| Promotional text | 170 | editable without review |
+| Description | 4000 | not indexed for search; subscription terms + EULA/privacy links if IAP |
+| What's New | 4000 | `asc-whats-new-writer` |
+
+Screenshots: real app captures; required iPhone 6.9"/6.5" class
+(1320×2868 / 1290×2796 / 1284×2778 — confirm current list with
+`asc screenshots sizes`), plus 13" iPad (2064×2752) if iPad is supported.
+Make them with `play-store-screenshots`, validate with `asc-screenshot-resize`.
+
+Localise listing for each app locale (`asc-localize-metadata`), including
+keywords per locale (not a copy of en).
+
+## Phase 5 — declarations (owner confirms each answer)
+
+- **App Privacy**: draft from code + SDKs (AdMob: device ID, advertising data, usage, diagnostics, coarse location; Firebase Analytics; RevenueCat: purchase history, user ID; Firebase Auth: email, name, user ID; photos sent to AI = "photos or videos" linked or not). Entered in ASC web UI (no public API).
+- **Age rating** questionnaire (ads, UGC/AI generation, web access…).
+- **App Review Information**: contact, notes (explain AI processing, where data goes, how to reach paywall), demo account if login is required.
+- **Pricing & availability**, EU DSA status per app, opt out of Mac/Vision Pro if not tested.
+
+## Phase 6 — validate + submit
+
+Load `asc-release-flow` + `asc-submission-health`.
+
+```bash
+asc validate --app <APP_ID> --version <x.y.z> --platform IOS --strict
+asc review doctor --app <APP_ID> --version <x.y.z> --platform IOS
+```
+
+Fix every blocker; re-run `ios_audit.py`; then (owner approval)
+`asc review submit … --dry-run` → `--confirm`. Choose manual release for the
+first version (release after approval when ready).
+
+## Phase 7 — review + rejection loop
+
+- Status: `asc status --app <APP_ID> --until review-done --timeout 2h` (exit 0 approved, 1 rejected, 7 timeout). Run in background; never poll in a tight loop.
+- Rejected: `asc review history …` → copy the full message into `docs/app-store/rejections/<date>.md`, map it to the guideline in `review-rules.md`, fix, reply in Resolution Center if it is a misunderstanding (owner sends), resubmit.
+- Add the rejection cause + fix to `LESSONS.md` **and** a check to `ios_audit.py` or `review-rules.md` so the next app avoids it.
+
+## Write-back (every run)
+
+1. Update `docs/app-store/STATUS.md` in the app repo.
+2. Append dated lessons to `LESSONS.md` (one line: symptom → cause → fix).
+3. If a vendored `asc-*` skill was wrong, note it in LESSONS.md (do not edit vendored files).
+4. Update `references/process.md` when a step turned out different from what it says.
