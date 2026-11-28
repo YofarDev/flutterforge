@@ -11,3 +11,10 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - 2026-11-28 screenshots: premium flag set via `defaults write` is reset by RevenueCat at launch → test ads stay visible; crop or add a screenshot mode.
 - 2026-11-28 screenshots: sim screenshot pixels are 3x points on iPhone (2x iPad) when mapping taps.
 - 2026-11-28 screenshots: captions must match reality (comic_bubble premium-locked shapes; who_made_this_movie "1,000+ posters" vs 668 in the pool) → check every caption number against the app.
+
+## 2026-11-28 comic_bubble: screenshot harness (real app, per locale)
+- Repetitive screenshots (same demo photo in most shots) hurt conversion. Fix: a `SCREENSHOT_MODE` dart-define (default false, read only in composition roots) swapping DI registrations (fake Premium entitlement repo, no-op ads/consent, silent review prompt, no Firebase) + an integration test that seeds distinct demo projects and drives the real UI per locale. Unit test asserts the flag is off by default. Cost: ~2.8 min per locale per device.
+- Faked Premium shows premium shapes/fonts unlocked: caption those shots with a localized "Premium" kicker so the listing doesn't imply they are free (Guideline 2.3).
+- Demo images: only owned assets (mascot, paywall art) composited over procedural backgrounds; no stock downloads.
+- Harness gotchas: a raw sqflite connection used to backdate gallery entries shares the app's DB singleton (closing it breaks the app); scope finders to the open sheet (ja labels collide with screens behind); retry taps lost to animations; captures omit the status bar, so crop the blank safe-area band in the promo config.
+- The promo generator's "aspect ratio above 2:1" QA error is a Play rule; ignore only that one for App Store renders.
