@@ -38,6 +38,7 @@ for app,c in APPS.items():
             if not a[u].startswith('https://'): v(f'{t} {u}')
         if not b['supportUrl'].startswith('https://'): v(f'{t} supportUrl')
         kw=b['keywords']
+        if len(kw.encode('utf-8'))>100: print(f'WARN {t} keywords {len(kw.encode("utf-8"))} UTF-8 bytes >100 (bytes-vs-chars limit UNVERIFIED; ASC enforces on push)')
         if ', ' in kw or ' ,' in kw or kw.startswith(',') or kw.endswith(',') or ',,' in kw: v(f'{t} keyword separators')
         ks=kw.split(',')
         if len(set(k.lower() for k in ks))!=len(ks): v(f'{t} dup keyword')
