@@ -65,6 +65,8 @@ Load `asc-signing-setup`, `asc-app-create-ui`, `asc-id-resolver`.
 3. App record (no public API): `asc-app-create-ui` browser flow, owner signs in. Name ≤ 30 chars, primary language, bundle id, SKU = bundle id. Verify with `asc apps list`.
 4. App info: category, content rights (third-party content? film data, posters → yes + rights), privacy policy URL, support URL (must load).
 5. Write the ASC app id into `docs/app-store/STATUS.md`.
+6. Apps with Sign in with Apple + account deletion: in Firebase console → Authentication → Apple, fill the **OAuth code flow** section (Apple Team ID, Key ID, Sign in with Apple private key `.p8` created in Certificates, Identifiers & Profiles → Keys). Without it `revokeTokenWithAuthorizationCode` fails and Apple users may be unable to delete their account (5.1.1(v)). Owner uploads the key; agent never handles its contents.
+7. RevenueCat apps: create the iOS app in RevenueCat with the iOS bundle id, then build with the iOS key (`--dart-define=REVENUE_CAT_IOS_API_KEY=appl_…` or the app's equivalent). A release without it shows an empty shop → IAP rejection.
 
 ## Phase 2 — build + upload
 
