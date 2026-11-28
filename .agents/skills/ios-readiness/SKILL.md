@@ -113,6 +113,8 @@ last resort); missing `GoogleService-Info.plist`.
 
 ## 5. Simulator smoke test
 
+**One simulator booted at a time** (owner's machine hits 100% CPU otherwise): `xcrun simctl list devices booted`; shut down the iPhone sim before booting the iPad one; shut down what you booted when done (`xcrun simctl shutdown <udid>`). Parallel agents must not both use simulators.
+
 Use the iOS Simulator tool (`mcp__Claude_Code_iOS_Simulator__control`):
 `attach` first, then `launch` the `.app` from
 `build/ios/iphonesimulator/Runner.app`. Walk the main flows; screenshot each
