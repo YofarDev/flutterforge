@@ -25,3 +25,8 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - 2026-11-28 who_made_this_movie: image_picker linked in release (even if only a debug screen uses it) → Apple binary scan may flag missing purpose strings → always add NSPhotoLibrary + NSCamera strings when image_picker is in pubspec.
 - 2026-11-28 iPad sim landscape: simulator-tool screenshots come back rotated (taps use landscape points) → `xcrun simctl io <udid> screenshot <png>` gives an upright image for docs/store use.
 - 2026-11-28 Firebase console dialogs clip Save on short viewports → resize the window (or scroll the dialog) before giving up.
+- 2026-11-28 la_cabine: icon had semi-transparent pixels (min alpha 138); dropping alpha changed the look (darker gaps) → flatten with `alpha_composite` over white (matches how it showed before), never plain `convert("RGB")` when alpha<255 exists; eyeball before/after.
+- 2026-11-28 la_cabine: iOS app aborted at launch "Purchases has not been configured" → Android `goog_` RevenueCat key used on iOS → per-platform key (`appl_` for iOS via dart-define) and skip RevenueCat when no key.
+- 2026-11-28 la_cabine: every iOS build failed in "Upload Crashlytics dSYMs" → script pointed at Pods while Flutter uses SwiftPM → release-only, SwiftPM path, never fail the build.
+- 2026-11-28 la_cabine: hosted ToS/deletion pages used support@lacabine.app but the domain has no MX → dead contact on a 5.1.1 page → `dig +short MX <domain>` for every contact email in app + hosted pages.
+- 2026-11-28 la_cabine + who_made_this_movie: agents wrote "iPad kept per your decision" when the owner decided only for another app → briefs must say "iPad: no decision yet" explicitly; portrait-only iPad without UIRequiresFullScreen still needs an owner decision.
