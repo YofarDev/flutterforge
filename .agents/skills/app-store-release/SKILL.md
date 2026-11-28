@@ -115,6 +115,11 @@ Make them with `play-store-screenshots`, validate with `asc-screenshot-resize`.
 Localise listing for each app locale (`asc-localize-metadata`), including
 keywords per locale (not a copy of en).
 
+Validate before any push (0 violations required):
+`uv run python -I ~/.claude/skills/app-store-release/scripts/validate_metadata.py <app> [--subscription]`.
+Drafts for review notes, privacy label and age rating live next to the metadata
+(`docs/app-store/listing-notes.md`); resolve every VERIFY item before Phase 5.
+
 ## Phase 5 — declarations (owner confirms each answer)
 
 - **App Privacy**: draft from code + SDKs (AdMob: device ID, advertising data, usage, diagnostics, coarse location; Firebase Analytics; RevenueCat: purchase history, user ID; Firebase Auth: email, name, user ID; photos sent to AI = "photos or videos" linked or not). Entered in ASC web UI (no public API).
