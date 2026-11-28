@@ -18,3 +18,12 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - Demo images: only owned assets (mascot, paywall art) composited over procedural backgrounds; no stock downloads.
 - Harness gotchas: a raw sqflite connection used to backdate gallery entries shares the app's DB singleton (closing it breaks the app); scope finders to the open sheet (ja labels collide with screens behind); retry taps lost to animations; captures omit the status bar, so crop the blank safe-area band in the promo config.
 - The promo generator's "aspect ratio above 2:1" QA error is a Play rule; ignore only that one for App Store renders.
+
+## 2026-11-28 la_cabine: screenshot harness without touching lib/
+- If the app already has an integration-test fake world (la_cabine's perf harness), inject fakes from the test (run real `setupServiceLocator()`, then re-register remote services in getIt) — no `SCREENSHOT_MODE` switch in `lib/` needed. Extract one `setupFakeServices({...})` shared by perf and store harnesses. Capture ~31 s/locale.
+- Kill promo state for store shots: disable sale flags and register full-price pricing over offline fallbacks that mirror a promo (banners/strike-throughs otherwise). Pre-set prefs (onboarding done, consent given) so no sheets appear; assert no Dialog/BottomSheet/broken_image/error_outline before each capture.
+- Synthetic taps under a floating bottom nav hit the nav: scroll the target into view first. Tabs keep scroll offsets across locale switches: scroll to top before tapping.
+- Promo generator font paths are relative to the promo folder; a missing font only warns ("theme font file not found") and silently falls back — check renderer warnings.
+- full_bleed layout's headline scrim covers the top ~42%: use ui_card or crop when a face sits at the top of the image.
+- Caption claim check found "in seconds" unsupported (queue-based generation) — same claim lived in the listing description/promo text: grep metadata too whenever a caption claim is dropped.
+- BSD `sed -i` without `''` silently does nothing useful on macOS: use python or `sed -i ''`.
