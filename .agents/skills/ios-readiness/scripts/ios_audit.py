@@ -409,7 +409,13 @@ def main():
     # 7. social login / 4.8
     social = has("google_sign_in", "flutter_facebook_auth", "twitter_login")
     if social:
-        siwa = has("sign_in_with_apple")
+        siwa = has("sign_in_with_apple") or bool(grep(r"AppleAuthProvider"))
+        ent = list((app / "ios/Runner").glob("*.entitlements"))
+        ent_text = "".join(e.read_text(errors="ignore") for e in ent)
+        if siwa and "com.apple.developer.applesignin" not in ent_text:
+            add("siwa-entitlement", "FAIL", "Sign in with Apple code without the entitlement",
+                "ios/Runner/*.entitlements lacks com.apple.developer.applesignin",
+                "Add Runner.entitlements with com.apple.developer.applesignin = [Default], set CODE_SIGN_ENTITLEMENTS")
         own = grep(r"signInWithEmailAndPassword|createUserWithEmailAndPassword")
         if not siwa and not own:
             add("siwa-4.8", "FAIL", "Guideline 4.8: third-party login without Sign in with Apple",
@@ -417,7 +423,7 @@ def main():
                 "Offer Sign in with Apple (sign_in_with_apple + entitlement) or add own email/password login")
         else:
             add("siwa-4.8", "PASS", "4.8 satisfied",
-                "sign_in_with_apple present" if siwa else f"own email login at {own[0]}", "")
+                "Sign in with Apple present (package or firebase AppleAuthProvider)" if siwa else f"own email login at {own[0]}", "")
     if has("google_sign_in"):
         schemes = []
         for t in plist.get("CFBundleURLTypes", []) or []:
