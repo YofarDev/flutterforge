@@ -15,3 +15,4 @@ One dated line per lesson: symptom -> cause -> fix. Newest last. Read before eve
 - 2026-11-28 Apple news 2026: product page headers, search result assets, Asset Library, preview tool (Aug-Oct), 50 localizations (Mar), iPhone Duo screenshot specs (Oct, required from April 2027) -> re-check the screenshot-specifications page before the next screenshot run.
 - 2026-11-28 keywords limit: ASC help says "100 bytes" on one page, "characters" on others → validator WARNs on >100 UTF-8 bytes (non-blocking); confirm on first `asc metadata push` and record the answer here.
 - 2026-11-28 vendored asc-aso-audit says screenshot captions are OCR-indexed → unverified (Apple: AI tags; AppTweak: no proof) → app-store-aso treats it as industry observation.
+- 2026-11-28 comic_bubble: CJK keyword lists trimmed to <=100 UTF-8 bytes (~33 chars) as a precaution; if ASC counts characters, expand ja/ko/zh-Hans keywords again.
