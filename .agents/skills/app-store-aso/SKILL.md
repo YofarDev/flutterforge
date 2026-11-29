@@ -15,6 +15,8 @@ Read before anything else:
 2. `references/apple-aso-rules.md` (every rule with a source URL and a label APPLE / REC / OBS / UNVERIFIED).
 3. `references/practitioner-observations.md` when planning changes or reading analytics (field reports from indie devs, 2026,
    tagged DATA / CONSENSUS / VENDOR / CONTESTED; all OBS, never Apple facts).
+4. `references/target-languages.md` when choosing locales: owner policy is every App Store locale (45 app languages,
+   tiers 1-3), plus regional listing variants for extra keyword fields.
 
 Apple does not publish its ranking algorithm. Never present an OBS or UNVERIFIED item as an Apple ranking factor.
 
