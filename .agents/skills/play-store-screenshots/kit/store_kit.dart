@@ -15,7 +15,6 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,6 +24,21 @@ import 'package:material_ui/material_ui.dart';
 void step(String message) {
   // ignore: avoid_print
   print('STORE step $message');
+}
+
+/// The app [Locale] for an fshots app code (`store_shots.yaml` `app:`):
+/// `zh_Hant` carries a script (`Locale('zh_Hant')` would be a bogus
+/// language), `pt_BR` a country, `en` a bare language.
+Locale storeLocale(String code) {
+  final List<String> parts = code.split(RegExp('[_-]'));
+  if (parts.length == 1) return Locale(parts[0]);
+  final String second = parts[1];
+  final bool isScript = second.length == 4;
+  return Locale.fromSubtags(
+    languageCode: parts[0],
+    scriptCode: isScript ? second : (parts.length > 2 ? parts[2] : null),
+    countryCode: isScript ? (parts.length > 2 ? parts[2] : null) : second,
+  );
 }
 
 /// First line of an error, for single-line protocol output.
@@ -38,8 +52,8 @@ class StoreConfig {
     required this.out,
     required this.locales,
     this.shots = const <String>{},
-    this.device = 'iphone',
-    this.repo = '',
+    required this.device,
+    required this.repo,
   });
 
   /// Reads `OUT`, `LOCALES`, `SHOTS`, `DEVICE`, `REPO`. [defaultLocales] is
@@ -167,8 +181,12 @@ class StoreKit {
   String? _busyReason() {
     final List<String> why = <String>[];
     for (final Finder f in <Finder>[
-      find.byType(CircularProgressIndicator),
-      find.byType(LinearProgressIndicator),
+      // Only indeterminate indicators mean loading: one with a value is part
+      // of the screen (a goal bar, a reward meter) and never goes away.
+      find.byWidgetPredicate(
+        (Widget w) => w is ProgressIndicator && w.value == null,
+        description: 'indeterminate progress indicator',
+      ),
       ...busy,
     ]) {
       if (f.evaluate().isNotEmpty) why.add('$f');
@@ -224,14 +242,14 @@ class StoreKit {
   }
 
   void _send(PointerEvent e) {
-    const TestBindingEventSource src = TestBindingEventSource.device;
-    binding.handlePointerEventForSource(e, source: src);
+    // The default source is `device`: the app sees real touches.
+    binding.handlePointerEventForSource(e);
   }
 
   /// A touch tap at [at] (global logical pixels), then [after] to settle
   /// (default [tapSettle]).
   Future<void> tapAt(Offset at, {Duration? after}) async {
-    final TestPointer p = TestPointer(_pointer++, PointerDeviceKind.touch);
+    final TestPointer p = TestPointer(_pointer++);
     _send(p.down(at));
     await tester.pump();
     await Future<void>.delayed(const Duration(milliseconds: 70));
@@ -307,8 +325,7 @@ class StoreKit {
         final double sign = p.axisDirection == AxisDirection.down ? 1 : -1;
         p.jumpTo(
           (p.pixels + sign * delta)
-              .clamp(p.minScrollExtent, p.maxScrollExtent)
-              .toDouble(),
+              .clamp(p.minScrollExtent, p.maxScrollExtent),
         );
       }
       await settle(const Duration(milliseconds: 500));
@@ -333,7 +350,7 @@ class StoreKit {
 
   /// Presses at [at] and keeps holding; call the returned function to release.
   Future<Future<void> Function()> hold(Offset at) async {
-    final TestPointer p = TestPointer(_pointer++, PointerDeviceKind.touch);
+    final TestPointer p = TestPointer(_pointer++);
     _send(p.down(at));
     await tester.pump();
     return () async {
@@ -347,7 +364,7 @@ class StoreKit {
   Future<void> drag(Offset from, Offset to) async {
     final double distance = (to - from).distance;
     final int steps = math.max(8, (distance / 14).round()).clamp(8, 30);
-    final TestPointer g = TestPointer(_pointer++, PointerDeviceKind.touch);
+    final TestPointer g = TestPointer(_pointer++);
     _send(g.down(from));
     await settle(const Duration(milliseconds: 120));
     for (int i = 1; i <= steps; i++) {
@@ -419,10 +436,8 @@ class StoreKit {
     final Layer? layer = view.debugLayer;
     if (layer is! OffsetLayer) fail('no layer to capture');
     final double dpr = tester.view.devicePixelRatio;
-    final ui.Image image = await layer.toImage(
-      Offset.zero & (view.size * dpr),
-      pixelRatio: 1.0,
-    );
+    // Native resolution (pixelRatio defaults to 1.0 on the render view layer).
+    final ui.Image image = await layer.toImage(Offset.zero & (view.size * dpr));
     final ByteData? data = await image.toByteData(
       format: ui.ImageByteFormat.png,
     );

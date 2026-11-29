@@ -799,3 +799,66 @@ def test_status(tmp_path, capsys):
     code, lines = run(root, capsys, "status")
     assert code == 0
     assert "status iphone captured=0/2 R=1/2 C=0/1 P=0/1 baseline=none" in lines
+
+
+def test_capture_desktop_target_never_touches_simulators(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    cfg_path = root / "store_shots.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text())
+    dev = cfg["devices"]["iphone"]
+    dev.pop("udid")
+    dev.pop("simulator")
+    dev["target"] = "macos"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    # another session's simulator stays untouched: a desktop run is not busy
+    sim = FakeSim(booted=[("UDID-PHONE", "ASC 6.9")])
+    sim.install(monkeypatch)
+    cmds = []
+    inner = fake_flutter(root)
+
+    def spy(cmd, cwd, on_line, idle_seconds):
+        cmds.append(cmd)
+        return inner(cmd, cwd, on_line, idle_seconds)
+
+    monkeypatch.setattr(fshots, "run_process", spy)
+    code, lines = run(root, capsys, "capture")
+    assert code == 0 and sim.calls == []
+    assert cmds and cmds[0][cmds[0].index("-d") + 1] == "macos"
+
+
+def test_sim_boot_times_out_and_restarts_once(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd[2])
+        if cmd[2] == "bootstatus":
+            raise fshots.subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(fshots.subprocess, "run", fake_run)
+    assert fshots.sim_boot("U") is False
+    assert calls == ["boot", "bootstatus", "shutdown", "boot", "bootstatus"]
+
+
+def test_capture_boot_failure_reports_and_shuts_down(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    monkeypatch.setattr(fshots, "sim_boot", lambda u: False)
+    code, lines = run(root, capsys, "capture")
+    assert code == 1 and any("did not boot" in l for l in lines)
+    assert sim.calls == [("down", "UDID-PHONE")]
+
+
+def test_copy_check_split_font_and_installed_namesake(tmp_path, capsys, fonts):
+    # the theme's file lacks Q; an installed font with the same family name has it.
+    # The file is what renders: Q comes from the fallback, in the middle of a word.
+    make_font(tmp_path / "fonts" / "synth_a_full.ttf", "SynthA", "Q")
+    root = cc_app(tmp_path, dict(FR_OK, a={"headline": "HeQo monde", "kicker": "Premium"}))
+    promo = root / "promo" / "iphone.json"
+    data = json.loads(promo.read_text())
+    shutil.copy(tmp_path / "fonts" / "synth_a.ttf", root / "promo" / "file.ttf")
+    head = {"family": "SynthA", "files": ["file.ttf"], "fallback": ["SynthB"]}
+    data["theme"] = {"fonts": {"headline": head, "body": THEME["fonts"]["body"]}}
+    promo.write_text(json.dumps(data))
+    code, lines = run(root, capsys, "copy-check", "-v")
+    assert "WARN copy-check fr-FR a.headline split-font U+0051" in lines, lines

@@ -181,6 +181,9 @@ class Device:
         self.key = key
         self.simulator = raw.get("simulator")
         self.udid = raw.get("udid")
+        # flutter device id when the harness does not run on a simulator
+        # (e.g. "macos": desktop with an emulated surface); never booted/shut down
+        self.target = raw.get("target")
         self.size = tuple(int(v) for v in raw["size"])
         self.folder = str(raw["folder"])
         p = Path(str(raw["promo"]))
@@ -482,9 +485,21 @@ def booted_sims():
     return sims
 
 
-def sim_boot(udid):
-    subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True, text=True)
-    subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], capture_output=True, text=True)
+BOOT_TIMEOUT_S = 300
+
+
+def sim_boot(udid, tries=2):
+    """Boot and wait. `bootstatus -b` can hang forever: bounded, one restart."""
+    for attempt in range(tries):
+        subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True, text=True)
+        try:
+            subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], capture_output=True,
+                           text=True, timeout=BOOT_TIMEOUT_S)
+            return True
+        except subprocess.TimeoutExpired:
+            if attempt + 1 < tries:
+                sim_shutdown(udid)
+    return False
 
 
 def sim_shutdown(udid):
@@ -559,7 +574,7 @@ def marker_valid(cfg, code, dev):
 
 
 def flutter_cmd(cfg, dev, codes, shots):
-    cmd = ["flutter", "test", cfg.harness, "-d", dev.udid,
+    cmd = ["flutter", "test", cfg.harness, "-d", dev.udid or dev.target,
            "--dart-define=OUT=%s" % cfg.capture_dir,
            "--dart-define=LOCALES=%s" % ",".join(codes),
            "--dart-define=SHOTS=%s" % ",".join(shots),
@@ -589,10 +604,13 @@ def capture_device(ctx, dev, codes, shots, stats):
     done = set(c for c in codes if not a.fresh and unfiltered and marker_valid(cfg, c, dev))
     todo = [c for c in codes if c not in done]
     failures = {}
-    booted_here = bool(todo)
-    if booted_here:
-        sim_boot(dev.udid)
+    booted_here = bool(todo) and bool(dev.udid)
     try:
+        if booted_here and sim_boot(dev.udid) is False:
+            ctx.out.err("%s: simulator did not boot within %ds" % (dev.key, BOOT_TIMEOUT_S))
+            stats["total"] += len(codes)
+            stats["done"] += len(done)
+            return
         _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered)
     finally:
         if booted_here:
@@ -658,8 +676,8 @@ def cmd_capture(ctx):
         out.err("nothing to capture (devices/locales/shots filter is empty)")
         return out.summary(False)
     for d in devices:
-        if not d.udid:
-            out.err("config device %s: udid is required for capture" % d.key)
+        if not d.udid and not d.target:
+            out.err("config device %s: udid or target is required for capture" % d.key)
             return out.summary(False)
     pending = a.fresh or bool(_csv(a.shots)) or any(not marker_valid(cfg, c, d) for d in devices for c in codes)
     if not pending:
@@ -670,8 +688,9 @@ def cmd_capture(ctx):
                       if find_capture(cfg.capture_dir / c / d.key, s))
         return out.summary(devices=len(devices), locales="%d/%d" % (n, n), shots=shots_n,
                            retries=0, time="0s", cached="yes")
+    sim_devices = [d for d in devices if d.udid]
     try:
-        booted = booted_sims()
+        booted = booted_sims() if sim_devices else []
     except OSError as exc:
         out.err("simctl unavailable: %s" % exc)
         return out.summary(False)
@@ -1307,19 +1326,27 @@ def font_stack(promo, role, locale, index, cache):
     font = _font_cfg(promo.theme, role)
     override = _lookup_locale(font.get("by_locale"), locale)
     cps = set()
+    primary = set()  # glyphs of the theme's own font files
     if override:
         names = list(override)
     else:
-        names = ([font["family"]] if font.get("family") else []) + list(font.get("fallback") or [])
+        names = list(font.get("fallback") or [])
         src = _font_cfg(promo.theme, "body" if role == "kicker" else role)
-        for fpath in src.get("files") or []:
-            p = promo.rel(fpath)
-            if p.is_file():
-                cps |= index.cmap(p, 0)
+        files = [promo.rel(f) for f in src.get("files") or []]
+        files = [f for f in files if f.is_file()]
+        for f in files:
+            primary |= index.cmap(f, 0)
+        cps |= primary
+        # with files, the family name is the generator's @font-face: an installed
+        # font of the same name is not what renders (a Latin subset file would pass
+        # on the coverage of the full system family)
+        if font.get("family") and not (files and font.get("family") == src.get("family")):
+            names.insert(0, font["family"])
     for n in names:
         if n and n not in GENERIC_FAMILIES:
             cps |= index.family_cmap(n)
     cache[key] = cps
+    cache[("primary",) + key] = primary
     return cps
 
 
@@ -1344,6 +1371,13 @@ def check_fonts(promo, locale, slide_id, field, role, text, index, cache, out):
         if cp in stack:
             continue
         (mixed if index.installed_covers(cp) else tofu).append(cp)
+    # a font file with only some of a text's letters (a Latin subset lacking Polish
+    # ogoneks) draws the others in the next font, in the middle of a word
+    primary = cache.get(("primary", id(promo), role, locale)) or set()
+    letters = [c for c in glyph_chars(text) if unicodedata.category(c).startswith("L")]
+    missing = sorted(ord(c) for c in letters if ord(c) not in primary)
+    if primary and missing and len(missing) < len(letters):
+        out.warn("%s %s.%s split-font %s" % (locale, slide_id, field, ",".join("U+%04X" % c for c in missing)))
     if tofu:
         out.err("%s %s.%s tofu %s" % (locale, slide_id, field, ",".join("U+%04X" % c for c in tofu)))
     if mixed:

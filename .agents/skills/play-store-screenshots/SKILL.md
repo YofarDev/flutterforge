@@ -67,10 +67,15 @@ Exit codes: 0 ok, 1 problems, 2 config, 3 simulator busy.
   - Any booted simulator, ASC ones included, means another run is in progress. `fshots`
     always shuts down the simulators it booted. So `capture` exits 3 instead of sharing
     or shutting down someone else's simulator. Use `--shutdown-others` only for a
-    leftover.
+    leftover. A simulator that does not boot within 5 minutes is restarted once, then
+    reported.
+  - A device entry with `target: macos` (and no `udid`) runs the harness on the desktop
+    with an emulated phone surface; no simulator is touched.
 - **Harness kit.** `kit/store_kit.dart` (see `kit/README.md`) holds the generic driver:
   - retried steps, and finders scoped to the open sheet or dialog;
-  - waits for spinners and image decode, and capture from the render-view layer;
+  - waits for loading indicators (indeterminate ones only: a progress bar with a value
+    is part of the screen) and image decode, and capture from the render-view layer;
+  - `storeLocale(code)` for app codes: never `Locale('zh_Hant')`;
   - a check for a clean screen (no dialog, sheet, broken_image or error_outline);
   - scroll-into-view before a tap, so taps don't land on a floating nav;
   - the `STORE …` protocol lines that `capture` parses.
@@ -224,6 +229,9 @@ Paths are relative to the config file.
     (the area left by the text): `x` is the centre, `y` the top, and `h` or `w` the size.
   - `layers` are added on top of the preset: `device`, `card`, `zoom`, `image`,
     `arrow`. With `layout: "custom"` only `layers` are used.
+    Right-to-left locales (ar, fa, he, ur) get `dir="rtl"` on caption lines.
+    A `zoom` layer takes `region_by_locale` (`{"ar": [x, y, w, h]}`): an RTL UI is
+    mirrored, so an off-centre region needs `[1 - x - w, y, w, h]`.
 
 ### Layouts
 

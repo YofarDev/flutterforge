@@ -40,5 +40,9 @@ testWidgets('store shots', (WidgetTester tester) async {
   });
 });
 ```
+`setLocale` turns the app code into a Locale with `storeLocale(c)` (`zh_Hant` carries a
+script). Idle waits on indeterminate progress indicators only; a bar with a `value` is
+content. A desktop harness (`target: macos` in `store_shots.yaml`) works the same way.
+
 `shot` waits for idle and asserts no dialog / sheet / error icon (`clean: false` to allow one).
 `tap` scrolls the target clear of floating nav bars. Scope to overlays: `inSheet` / `inTop`.

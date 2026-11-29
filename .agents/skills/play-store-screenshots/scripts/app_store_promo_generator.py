@@ -314,6 +314,15 @@ def locale_lookup(mapping, locale):
     return mapping.get(language)
 
 
+RTL_LANGUAGES = {"ar", "fa", "he", "ur"}
+
+
+def text_dir(locale):
+    """` dir="rtl"` for a right-to-left locale, else nothing. Set on each text line (not
+    the block), so punctuation orders correctly and the theme's alignment is kept."""
+    return ' dir="rtl"' if locale.split("-")[0].split("_")[0] in RTL_LANGUAGES else ""
+
+
 def markup_to_html(text):
     """`*accent*` -> <em>, newline -> <br>; everything else escaped."""
     if text is None:
@@ -1031,7 +1040,9 @@ class SlideBuild:
             info = self.screen_info(layer.get("screen"), slide_id)
             if not info:
                 return
-            rx, ry, rw, rh = layer.get("region") or [0, 0, 1, 0.3]
+            # `region_by_locale` re-aims the zoom where a locale's UI sits elsewhere (RTL mirrors it)
+            region = locale_lookup(layer.get("region_by_locale") or {}, self.locale) or layer.get("region")
+            rx, ry, rw, rh = region or [0, 0, 1, 0.3]
             width = layer.get("w", 0.6) * sw
             height = width * (rh * info["h"]) / (rw * info["w"])
             cx = sx + layer.get("x", 0.66) * sw
@@ -1147,19 +1158,20 @@ class SlideBuild:
         shadow = text_cfg.get("shadow")
         shadow_css = f"text-shadow:{shadow};" if shadow else ""
         items = []
+        rtl = text_dir(self.locale)
         if kicker:
             items.append(
-                f'<div class="kicker qa-text" style="font-size:{ksize:.1f}px;color:{colors.get("kicker") or colors["accent"]};{shadow_css}">'
+                f'<div class="kicker qa-text"{rtl} style="font-size:{ksize:.1f}px;color:{colors.get("kicker") or colors["accent"]};{shadow_css}">'
                 f"{markup_to_html(kicker)}</div>"
             )
         if headline:
             items.append(
-                f'<div class="headline qa-text" style="font-size:{hsize:.1f}px;color:{colors["text"]};{shadow_css}">'
+                f'<div class="headline qa-text"{rtl} style="font-size:{hsize:.1f}px;color:{colors["text"]};{shadow_css}">'
                 f"{markup_to_html(headline)}</div>"
             )
         if sub:
             items.append(
-                f'<div class="sub qa-text" style="font-size:{ssize:.1f}px;color:{colors["muted"]};{shadow_css}">'
+                f'<div class="sub qa-text"{rtl} style="font-size:{ssize:.1f}px;color:{colors["muted"]};{shadow_css}">'
                 f"{markup_to_html(sub)}</div>"
             )
         align_items = {"center": "center", "left": "flex-start", "right": "flex-end"}.get(align, "center")
