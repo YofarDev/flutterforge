@@ -12,6 +12,11 @@ Output contract (one line per finding, no colours):
 Exit codes: 0 no failure, 1 at least one failure, 2 usage/config error.
 File-level findings use the key "-".
 
+Per-key exemption: a template "@key" with "x-doNotTranslate": true (language
+endonyms, contact emails, codes) requires the target to equal the source exactly
+(rule do-not-translate) and skips every other rule for that key. Values that are
+only an email, URL/domain, number or symbols skip the script and untranslated rules.
+
 Width approximation (rule max-length, length-ratio): characters, East Asian
 Wide/Fullwidth characters count 2, a placeholder counts as the length of its
 name, and a plural/select counts as its widest branch.
@@ -694,8 +699,33 @@ def check_ending(rep, path, key, src, tgt):
             rep.fail(path, key, "ending", "source ends with ':' but the translation does not")
 
 
+LITERAL_RES = (
+    re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+"),                     # email
+    re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.IGNORECASE),  # URL
+    re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?", re.IGNORECASE),  # bare domain
+)
+
+
+def is_literal(value):
+    """True when a value is only an email, URL/domain, number or symbols: nothing to translate."""
+    v = value.strip()
+    if not v:
+        return False
+    if not letters_of(v):  # numbers, punctuation, emoji, symbols
+        return True
+    return any(r.fullmatch(v) for r in LITERAL_RES)
+
+
 def check_translation(rep, path, key, src, tgt, locale, cfg, glossary, meta):
     lang = lang_of(locale)
+    if isinstance(meta, dict) and meta.get("x-doNotTranslate") is True:
+        # Endonyms, emails, codes…: the translation must be the source, byte for byte.
+        if tgt.raw != src.raw:
+            rep.fail(path, key, "do-not-translate",
+                     "key is marked x-doNotTranslate; copy the source verbatim: %s"
+                     % json.dumps(src.raw, ensure_ascii=False))
+        return
+    literal = is_literal(src.raw)
     if not tgt.raw.strip():
         if src.raw.strip():
             rep.fail(path, key, "empty", "translation is empty")
@@ -744,11 +774,13 @@ def check_translation(rep, path, key, src, tgt, locale, cfg, glossary, meta):
             limit = x
     if limit is not None and tgt.width > limit:
         rep.fail(path, key, "max-length", "width %d exceeds the maximum %d" % (tgt.width, limit))
-    # script
-    check_script(rep, path, key, src, tgt, lang, glossary)
+    # script (skipped for literal values: email, URL, number, symbols)
+    if not literal:
+        check_script(rep, path, key, src, tgt, lang, glossary)
     # untranslated
     if (
-        tgt.raw.strip() == src.raw.strip()
+        not literal
+        and tgt.raw.strip() == src.raw.strip()
         and lang != lang_of(cfg.template_locale)
         and key not in glossary.allow_identical
     ):

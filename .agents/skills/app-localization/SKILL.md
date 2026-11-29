@@ -20,6 +20,10 @@ screenshots are separate jobs (`app-store-aso`, `play-store-aso`, `play-store-sc
   there. Giving the translator both sources disambiguates the English.
 - Context: `./scripts/farb.sh check` prints `info: … N/M keys have a description`. If many keys lack one, backfill them
   first (§1).
+- Keys that must never change (language-picker endonyms `lang_*`, `contactEmail`, codes): mark them in the template
+  with `"@key": {"x-doNotTranslate": true}` **before** the first run. The gate then requires a verbatim copy (rule
+  `do-not-translate`). Values that are only an email, URL, number or symbols are exempt from the script and
+  untranslated rules automatically.
 - Glossary: `l10n/glossary.yaml` at the app root. Start from [glossary.example.yaml](glossary.example.yaml).
   - The gate enforces `do_not_translate`, `terms` and `max_length`.
   - `register` and `notes` are guidance for translators.
@@ -34,7 +38,8 @@ screenshots are separate jobs (`app-store-aso`, `play-store-aso`, `play-store-sc
 One cheap subagent per feature folder. Brief: "For each key in `<template arb>` listed below, find its use in
 `lib/features/<f>/` (grep `l10n.<key>` / `.<key>`). Write `@<key>.description`: where it appears (screen and widget
 type, e.g. button, title, toast), who reads it, and any hard length limit. Also set `x-maxLength` for buttons, chips and
-tabs (roughly the English length × 1.5). Change only `@key` metadata. Validate the result as JSON. Run
+tabs (roughly the English length × 1.5). Set `"x-doNotTranslate": true` on keys that must stay identical in every
+language (language-picker endonyms, contact emails, codes). Change only `@key` metadata. Validate the result as JSON. Run
 `./scripts/farb.sh check --lang en`. Report the number of keys described." The owner skims the result once.
 
 ## 2. Batches
@@ -65,6 +70,9 @@ Existing {{LANG_NAME}} translations in the target file are the style reference: 
 Rules:
 - Natural {{LANG_NAME}} as a native app would say it, not word-for-word. Short for buttons, chips, tabs; respect
   x-maxLength (East Asian wide characters count 2).
+- Keys whose "@key" entry has "x-doNotTranslate": true (language names in their own language like "Français" or
+  "日本語", emails, codes) are copied verbatim from the English source, character for character. Never translate them,
+  even if the gate's script rule seems to ask for it. Emails, URLs and numbers are never translated either.
 - Never change placeholders: keep every {name} exactly, keep plural/select structure, keep select case names.
 - Plurals: {{LANG_NAME}} needs these plural categories: {{CLDR_CATEGORIES}}. Write every one of them in every
   {count, plural, …} message, plus `other`. "=0"/"=1" branches from the source may stay as extras.

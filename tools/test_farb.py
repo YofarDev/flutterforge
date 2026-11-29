@@ -601,3 +601,52 @@ def test_shell_usage_and_score(tmp_path):
 def test_shell_no_pubspec_exits_2(tmp_path):
     p = subprocess.run(["/bin/bash", str(SCRIPTS / "farb.sh"), "check"], cwd=tmp_path, capture_output=True, text=True)
     assert p.returncode == 2
+
+
+# ------------------------------------------------------- do-not-translate
+
+
+def test_x_do_not_translate_requires_verbatim_copy(tmp_path, capsys):
+    meta = {"x-doNotTranslate": True}
+    # endonym copied verbatim into a Cyrillic language: no script/untranslated failure
+    code, out = one(tmp_path, capsys, "Français", "Français", loc="ru", meta=meta)
+    assert code == 0, out
+    # "translated" endonym fails with the dedicated rule only
+    code, out = one(tmp_path / "a", capsys, "Français", "Французский", loc="ru", meta=meta)
+    assert code == 1
+    assert has(out, "do-not-translate", "k")
+    assert not has(out, "script") and not has(out, "untranslated")
+    # CJK endonym in a Latin language, and a long value: no script / length findings
+    code, out = one(tmp_path / "b", capsys, "日本語", "日本語", loc="pl", meta=meta)
+    assert code == 0, out
+    code, out = one(tmp_path / "c", capsys, "Bahasa Indonesia", "Bahasa Indonesia", loc="ja",
+                    meta={"x-doNotTranslate": True, "x-maxLength": 4})
+    assert code == 0, out
+    # whitespace changes count as a difference
+    code, out = one(tmp_path / "d", capsys, "Deutsch", "Deutsch ", loc="fr", meta=meta)
+    assert has(out, "do-not-translate", "k")
+    # a falsy marker does not exempt
+    code, out = one(tmp_path / "e", capsys, "Hello there my friend", "Hello there my friend",
+                    loc="fr", meta={"x-doNotTranslate": False})
+    assert has(out, "untranslated", "k")
+
+
+def test_literal_values_skip_script_and_untranslated(tmp_path, capsys):
+    cases = [
+        ("someone@example.com", "ru"),
+        ("https://example.com/privacy-policy", "ja"),
+        ("www.example.com", "ar"),
+        ("example.app", "th"),
+        ("+33 6 12 34 56 78", "zh_Hant"),
+        ("→ ★ 100%", "ko"),
+    ]
+    for i, (value, loc) in enumerate(cases):
+        code, out = one(tmp_path / str(i), capsys, value, value, loc=loc)
+        assert code == 0, (value, loc, out)
+    # ordinary text is still checked
+    code, out = one(tmp_path / "x", capsys, "Contact us by email", "Contact us by email", loc="ru")
+    assert has(out, "script", "k") and has(out, "untranslated", "k")
+    # a sentence that contains an email is not a literal
+    code, out = one(tmp_path / "y", capsys, "Write to someone@example.com today",
+                    "Write to someone@example.com today", loc="ru")
+    assert has(out, "script", "k")
