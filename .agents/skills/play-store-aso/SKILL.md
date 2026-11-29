@@ -23,7 +23,7 @@ Google does not publish its complete search-ranking algorithm or keyword-weighti
 
 Read `references/aso-rules.md` before conducting research or writing copy.
 
-For which languages to translate into, follow `~/.claude/skills/app-store-aso/references/target-languages.md` (owner policy: as many as possible; Play-only tier 4 for extra Android reach; Play locale codes there).
+For which languages to translate into, follow `~/.claude/skills/app-store-aso/references/target-languages.md` (24 app languages by default, tier 3 on demand, no Play-only extras; Play locale codes and screenshot tiers there).
 
 ## Operating principles
 
