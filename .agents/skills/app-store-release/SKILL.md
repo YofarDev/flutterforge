@@ -101,6 +101,20 @@ Screenshots: real app captures; required iPhone 6.9"/6.5" class
 (1320×2868 / 1290×2796 / 1284×2778 — confirm current list with
 `asc screenshots sizes`), plus 13" iPad (2064×2752) if iPad is supported.
 Make them with `play-store-screenshots`, validate with `asc-screenshot-resize`.
+The pipeline is `<flutterforge>/scripts/fshots.sh`, configured by `store_shots.yaml`
+at the app root (see `play-store-screenshots` § Scripted pipeline).
+
+Model routing for screenshots:
+- **Refresh:** no agent. Run `fshots.sh refresh` in the background, read its summary
+  lines and, only when shots changed, `build/store_shots/sheet.jpg`. Then
+  `fshots.sh accept`.
+- **First harness for an app:** Sonnet, medium effort, from the kit
+  (`play-store-screenshots/kit/`).
+- **Flaky capture step:** Haiku or zcode, fed only that locale's log.
+- **Caption translation:** Haiku or zcode, gated by `fshots.sh copy-check`.
+
+Upload the tier-P locales' copied sets too: an empty slot shows the primary language's
+screenshots.
 
 Localise listing for each app locale (`asc-localize-metadata`), including
 keywords per locale (not a copy of en).

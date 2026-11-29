@@ -1,0 +1,801 @@
+"""Tests for scripts/fshots.py.
+
+Run: uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' --with fonttools pytest -q tools/test_fshots.py
+"""
+
+import importlib.util
+import json
+import random
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+from PIL import Image
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+_spec = importlib.util.spec_from_file_location("fshots", SCRIPTS / "fshots.py")
+fshots = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fshots)
+
+SIZE = (40, 80)
+IPAD = (60, 80)
+
+
+# --------------------------------------------------------------------------- fixtures
+
+def mkpng(path, size=SIZE, kind="noise", seed=1):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "flat":
+        im = Image.new("RGB", size, (200, 200, 200))
+    elif kind == "alpha":
+        im = Image.frombytes("RGBA", size, random.Random(seed).randbytes(size[0] * size[1] * 4))
+    elif kind == "uniformtop":
+        im = Image.frombytes("RGB", size, random.Random(seed).randbytes(size[0] * size[1] * 3))
+        im.paste((255, 255, 255), (0, 0, size[0], max(8, size[1] // 10)))
+    else:
+        im = Image.frombytes("RGB", size, random.Random(seed).randbytes(size[0] * size[1] * 3))
+    im.save(path)
+    return path
+
+
+def make_font(path, family, chars):
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    names = [".notdef"] + ["g%d" % ord(c) for c in chars]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(names)
+    fb.setupCharacterMap({ord(c): "g%d" % ord(c) for c in chars})
+    glyph = TTGlyphPen(None).glyph()
+    fb.setupGlyf({n: glyph for n in names})
+    fb.setupHorizontalMetrics({n: (500, 0) for n in names})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": family, "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    fb.save(str(path))
+
+
+def make_app(tmp, locales=None, copy=None, slides=None, devices=("iphone",), crop_top=0.06, shots=("a", "b"),
+             theme=None, promo_locales=None, version="1.0.0"):
+    root = Path(tmp) / "app"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "pubspec.yaml").write_text("name: demo\n")
+    locales = locales or {
+        "en-US": {"app": "en", "tier": "R"},
+        "fr-FR": {"app": "fr", "tier": "R"},
+        "ru-RU": {"app": "ru", "tier": "C"},
+        "en-GB": {"tier": "P", "parent": "en-US"},
+    }
+    slides = slides or [{"id": "a", "layout": "hero", "screen": "a"}, {"id": "b", "layout": "hero", "screen": "b"}]
+    if promo_locales is None:
+        promo_locales = [l for l, d in locales.items() if d["tier"] != "P"]
+    devs = {}
+    table = {"iphone": ("ASC 6.9", "UDID-PHONE", SIZE, "iphone-6.9"),
+             "ipad": ("ASC 13", "UDID-PAD", IPAD, "ipad-13")}
+    for key in devices:
+        sim, udid, size, folder = table[key]
+        promo = {"app": {"name": "Demo", "slug": "demo"}, "locales": promo_locales, "fallback_locale": "en-US",
+                 "screens_dir": "screens-%s" % key,
+                 "screens": {s: {"file": "%s.png" % s, "crop": [0, crop_top, 1, 1]} for s in shots},
+                 "copy_dir": "copy", "output": {"devices": ["%dx%d" % size], "format": "png"},
+                 "theme": theme or {}, "slides": slides}
+        pdir = root / "promo"
+        pdir.mkdir(exist_ok=True)
+        (pdir / ("%s.json" % key)).write_text(json.dumps(promo))
+        devs[key] = {"simulator": sim, "udid": udid, "size": list(size), "folder": folder,
+                     "promo": "promo/%s.json" % key}
+    cfg = {"version": version, "harness": "integration_test/h.dart", "shots": list(shots), "devices": devs,
+           "locales": locales}
+    if copy:
+        cfg["copy"] = copy
+    (root / "store_shots.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    return root
+
+
+def run(root, capsys, *args):
+    code = fshots.main(["--root", str(root)] + list(args))
+    lines = capsys.readouterr().out.splitlines()
+    return code, lines
+
+
+def summary(lines):
+    return [l for l in lines if l.startswith("FSHOTS")][-1]
+
+
+def fill_renders(root, locs=("en-US", "fr-FR", "ru-RU", "en-GB"), folder="iphone-6.9", size=SIZE, version="1.0.0",
+                 names=("01-a.png", "02-b.png")):
+    for loc in locs:
+        for i, n in enumerate(names):
+            mkpng(root / "assets/appstore" / version / loc / folder / n, size, seed=i + 7)
+
+
+def edit_cfg(root, fn):
+    p = root / "store_shots.yaml"
+    d = yaml.safe_load(p.read_text())
+    fn(d)
+    p.write_text(yaml.safe_dump(d, sort_keys=False))
+
+
+# --------------------------------------------------------------------------- config
+
+def test_config_ok(tmp_path, capsys):
+    root = make_app(tmp_path)
+    code, lines = run(root, capsys, "status")
+    assert code == 0, lines
+    assert summary(lines).startswith("FSHOTS status ok")
+
+
+@pytest.mark.parametrize("mutate,needle", [
+    (lambda d: d["locales"]["fr-FR"].update(tier="X"), "tier must be one of"),
+    (lambda d: d["locales"]["fr-FR"].pop("app"), "needs app"),
+    (lambda d: d["locales"]["en-GB"].update(parent="nope"), "parent nope"),
+    (lambda d: d["locales"]["en-GB"].update(parent="en-GB"), "must be an R or C"),
+    (lambda d: d["devices"]["iphone"].update(promo="promo/missing.json"), "promo not found"),
+    (lambda d: d["devices"]["iphone"].pop("size"), "missing size"),
+    (lambda d: d.pop("version"), "version is required"),
+    (lambda d: d.update(shots=[]), "shots"),
+])
+def test_config_errors(tmp_path, capsys, mutate, needle):
+    root = make_app(tmp_path)
+    edit_cfg(root, mutate)
+    code, lines = run(root, capsys, "status")
+    assert code == 2
+    assert any(l.startswith("ERR config") and needle in l for l in lines), lines
+
+
+def test_config_locale_missing_in_promo(tmp_path, capsys):
+    root = make_app(tmp_path, promo_locales=["en-US", "fr-FR"])
+    code, lines = run(root, capsys, "status")
+    assert code == 2
+    assert any("ru-RU is not in" in l for l in lines)
+
+
+def test_unknown_filter_is_usage_error(tmp_path, capsys):
+    root = make_app(tmp_path)
+    code, lines = run(root, capsys, "qa", "--devices", "watch")
+    assert code == 2
+
+
+# --------------------------------------------------------------------------- qa
+
+def test_qa_clean(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root)
+    code, lines = run(root, capsys, "qa", "--no-captures")
+    assert code == 0, lines
+    assert "renders=8 errors=0" in summary(lines)
+
+
+def test_qa_render_problems(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root)
+    base = root / "assets/appstore/1.0.0"
+    mkpng(base / "fr-FR/iphone-6.9/01-a.png", (41, 80))
+    mkpng(base / "ru-RU/iphone-6.9/01-a.png", kind="alpha")
+    mkpng(base / "en-US/iphone-6.9/02-b.png", kind="flat")
+    (base / "en-US/iphone-6.9/03-c.png").write_bytes((base / "en-US/iphone-6.9/01-a.png").read_bytes())
+    code, lines = run(root, capsys, "qa", "--no-captures")
+    assert code == 1
+    text = "\n".join(lines)
+    assert "render fr-FR/iphone-6.9/01-a.png size 41x80 expected 40x80" in text
+    assert "ru-RU/iphone-6.9/01-a.png has alpha" in text
+    assert "en-US/iphone-6.9/02-b.png blank" in text
+    assert "en-US/iphone-6.9 count 3 expected 2" in text
+
+
+def test_qa_missing_locale_folder_with_parent_hint(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root, locs=("en-US", "fr-FR", "ru-RU"))
+    code, lines = run(root, capsys, "qa", "--no-captures")
+    assert code == 1
+    assert "ERR qa missing en-GB/iphone-6.9 (run copy-parents)" in lines
+    shutil.rmtree(root / "assets/appstore/1.0.0/fr-FR")
+    _, lines = run(root, capsys, "qa", "--no-captures")
+    assert "ERR qa missing fr-FR/iphone-6.9" in lines
+
+
+def fill_captures(root, codes=("en", "fr"), dev="iphone", size=SIZE, shots=("a", "b"), kind="noise"):
+    for c in codes:
+        for i, s in enumerate(shots):
+            mkpng(root / "build/store_shots/captures" / c / dev / ("%02d_%s.png" % (i + 1, s)), size, kind, seed=i + 3)
+
+
+def test_qa_captures(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root)
+    fill_captures(root)
+    code, lines = run(root, capsys, "qa")
+    assert code == 0, lines
+    assert "captures=4" in summary(lines)
+    cap = root / "build/store_shots/captures"
+    (cap / "fr/iphone/02_b.png").unlink()
+    mkpng(cap / "en/iphone/01_a.png", (41, 80))
+    mkpng(cap / "en/iphone/02_b.png", kind="flat")
+    code, lines = run(root, capsys, "qa")
+    text = "\n".join(lines)
+    assert code == 1
+    assert "ERR qa capture missing fr/iphone/b" in text
+    assert "capture en/iphone/01_a.png size 41x80" in text
+    assert "capture en/iphone/02_b.png blank" in text
+
+
+def test_qa_capture_alpha_is_fine(tmp_path, capsys):
+    # render-view captures are RGBA; only the store renders must be opaque
+    root = make_app(tmp_path)
+    fill_renders(root)
+    fill_captures(root, kind="alpha")
+    code, lines = run(root, capsys, "qa")
+    assert code == 0, lines
+
+
+def test_diff_skips_tier_p_copies(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root)  # en-GB is tier P
+    run(root, capsys, "accept")
+    data = json.loads((root / "assets/appstore/1.0.0/accepted.json").read_text())
+    assert not any(k.startswith("en-GB/") for k in data["files"])
+    code, lines = run(root, capsys, "diff")
+    assert code == 0 and "new=0" in summary(lines)
+
+
+def test_qa_statusbar_warning(tmp_path, capsys):
+    root = make_app(tmp_path, crop_top=0)
+    fill_renders(root)
+    fill_captures(root)
+    code, lines = run(root, capsys, "qa", "-v")
+    assert code == 0
+    assert any(l.startswith("WARN qa capture en/iphone/01_a.png statusbar") for l in lines)
+    # quiet mode counts but does not print
+    _, lines = run(root, capsys, "qa")
+    assert not any(l.startswith("WARN") for l in lines)
+    assert "warnings=4" in summary(lines)
+    # a clean (uniform) top band raises nothing
+    fill_captures(root, kind="uniformtop")
+    _, lines = run(root, capsys, "qa", "-v")
+    assert not any("statusbar" in l for l in lines)
+
+
+def test_qa_capture_dir_absent_is_warning(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root)
+    code, lines = run(root, capsys, "qa", "-v")
+    assert code == 0
+    assert any(l.startswith("WARN qa capture dir absent") for l in lines)
+
+
+# --------------------------------------------------------------------------- accept / diff
+
+def test_accept_and_diff(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root, locs=("en-US", "fr-FR"))
+    base = root / "assets/appstore/1.0.0"
+    code, lines = run(root, capsys, "accept")
+    assert code == 0 and "count=4" in summary(lines)
+    data = json.loads((base / "accepted.json").read_text())
+    sig = data["files"]["en-US/iphone-6.9/01-a.png"]
+    assert len(sig["dhash"]) == 64 and len(__import__("base64").b64decode(sig["thumb"])) == 2048
+    code, lines = run(root, capsys, "diff")
+    assert code == 0 and "changed=0 new=0 gone=0 noise=0 same=4" in summary(lines)
+
+    # noise: same picture, one pixel nudged
+    p = base / "en-US/iphone-6.9/01-a.png"
+    im = Image.open(p).convert("RGB")
+    px = im.load()
+    r, g, b = px[0, 0]
+    px[0, 0] = ((r + 5) % 256, g, b)
+    im.save(p)
+    # changed: new content
+    mkpng(base / "fr-FR/iphone-6.9/01-a.png", seed=99)
+    # new + gone
+    mkpng(base / "fr-FR/iphone-6.9/03-c.png", seed=5)
+    (base / "fr-FR/iphone-6.9/02-b.png").unlink()
+    code, lines = run(root, capsys, "diff")
+    assert code == 0
+    text = "\n".join(lines)
+    assert "changed fr-FR/iphone-6.9/01-a.png dh=" in text
+    assert "new fr-FR/iphone-6.9/03-c.png" in text
+    assert "gone fr-FR/iphone-6.9/02-b.png" in text
+    assert "changed=1 new=1 gone=1 noise=1 same=1" in summary(lines)
+    dj = json.loads((root / "build/store_shots/diff.json").read_text())
+    assert dj["noise"] == ["en-US/iphone-6.9/01-a.png"] and dj["new"] == ["fr-FR/iphone-6.9/03-c.png"]
+
+
+def test_diff_baseline_fallback_and_missing(tmp_path, capsys):
+    root = make_app(tmp_path, version="1.1.0")
+    fill_renders(root, locs=("en-US",), version="1.1.0")
+    code, lines = run(root, capsys, "diff")
+    assert code == 1 and "ERR diff no baseline" in "\n".join(lines)
+    old = root / "assets/appstore/1.0.0"
+    fill_renders(root, locs=("en-US",), version="1.0.0")
+    # same pixels in both versions
+    for f in (root / "assets/appstore/1.0.0/en-US/iphone-6.9").glob("*.png"):
+        shutil.copy(f, root / "assets/appstore/1.1.0/en-US/iphone-6.9" / f.name)
+    edit_cfg(root, lambda d: d.update(version="1.0.0"))
+    assert run(root, capsys, "accept", "--locales", "en-US")[0] == 0
+    edit_cfg(root, lambda d: d.update(version="1.1.0"))
+    code, lines = run(root, capsys, "diff", "--locales", "en-US")
+    assert code == 0 and "same=2" in summary(lines)
+    assert str(old / "accepted.json") in summary(lines)
+
+
+# --------------------------------------------------------------------------- sheet
+
+def test_sheet(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root, locs=("en-US", "fr-FR", "en-GB"))
+    run(root, capsys, "accept")
+    code, lines = run(root, capsys, "diff")
+    code, lines = run(root, capsys, "sheet")
+    assert "FSHOTS sheet ok shots=0" in summary(lines)
+    assert not (root / "build/store_shots/sheet.jpg").exists()
+    base = root / "assets/appstore/1.0.0"
+    mkpng(base / "fr-FR/iphone-6.9/01-a.png", seed=77)
+    shutil.copy(base / "fr-FR/iphone-6.9/01-a.png", base / "en-GB/iphone-6.9/01-a.png")
+    run(root, capsys, "diff")
+    code, lines = run(root, capsys, "sheet")
+    assert code == 0 and "shots=1 omitted=0" in summary(lines)
+    im = Image.open(root / "build/store_shots/sheet.jpg")
+    assert im.format == "JPEG" and im.width <= 1600
+    code, lines = run(root, capsys, "sheet", "--all")
+    assert code == 0 and "shots=all" in summary(lines)
+
+
+# --------------------------------------------------------------------------- copy-parents
+
+def test_copy_parents(tmp_path, capsys):
+    root = make_app(tmp_path, devices=("iphone", "ipad"))
+    fill_renders(root, locs=("en-US",))
+    fill_renders(root, locs=("en-US",), folder="ipad-13", size=IPAD)
+    stale = root / "assets/appstore/1.0.0/en-GB/iphone-6.9/stale.png"
+    mkpng(stale)
+    code, lines = run(root, capsys, "copy-parents")
+    assert code == 0, lines
+    gb = root / "assets/appstore/1.0.0/en-GB"
+    assert not stale.exists()
+    assert len(list((gb / "iphone-6.9").glob("*.png"))) == 2
+    assert len(list((gb / "ipad-13").glob("*.png"))) == 2
+    assert "files=4" in summary(lines)
+
+
+def test_copy_parents_missing_parent(tmp_path, capsys):
+    root = make_app(tmp_path)
+    code, lines = run(root, capsys, "copy-parents")
+    assert code == 1
+    assert any(l.startswith("ERR copy-parents en-GB: parent folder missing") for l in lines)
+
+
+# --------------------------------------------------------------------------- kit
+
+def test_kit(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    src = tmp_path / "store_kit.dart"
+    src.write_text("// kit v1\n")
+    monkeypatch.setattr(fshots, "kit_source", lambda: src)
+    assert run(root, capsys, "kit", "--check")[0] == 1
+    code, lines = run(root, capsys, "kit")
+    assert code == 0 and "action=copied" in summary(lines)
+    assert run(root, capsys, "kit", "--check")[0] == 0
+    src.write_text("// kit v2\n")
+    code, lines = run(root, capsys, "kit", "--check")
+    assert code == 1 and "action=drift" in summary(lines)
+
+
+# --------------------------------------------------------------------------- copy-check
+
+@pytest.fixture
+def fonts(tmp_path, monkeypatch):
+    d = tmp_path / "fonts"
+    ascii_chars = "abcdefghijklmnopqrstuvwxyz" "ABCDEFGHIJKLMNOPRSTUVXYZ0123456789.,!"  # no Q, no W
+    make_font(d / "synth_a.ttf", "SynthA", ascii_chars + "日本語のテスト")
+    make_font(d / "synth_b.ttf", "SynthB", "Q")
+    monkeypatch.setenv("FSHOTS_FONT_DIRS", str(d))
+    monkeypatch.setenv("FSHOTS_FONT_CACHE", str(tmp_path / "fontcache.json"))
+    return d
+
+
+THEME = {"fonts": {"headline": {"family": "SynthA", "fallback": []}, "body": {"family": "SynthA", "fallback": []}}}
+
+
+def write_copy(root, loc, data):
+    d = root / "promo" / "copy"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / ("%s.json" % loc)).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+EN = {"a": {"headline": "Hello world", "kicker": "Premium"}, "b": {"headline": "Two lines", "sub": "A sub line"}}
+FR_OK = {"a": {"headline": "Hello monde", "kicker": "Premium"}, "b": {"headline": "Deux lignes", "sub": "Une sub"}}
+
+
+def cc_app(tmp_path, fr, extra=None, copy=None, slides=None, locales=None):
+    locales = locales or {"en-US": {"app": "en", "tier": "R"}, "fr-FR": {"app": "fr", "tier": "R"}}
+    root = make_app(tmp_path, locales=locales, theme=THEME, slides=slides,
+                    copy=copy or {"sources": ["en-US"]})
+    write_copy(root, "en-US", EN)
+    write_copy(root, "fr-FR", fr)
+    for loc, data in (extra or {}).items():
+        write_copy(root, loc, data)
+    return root
+
+
+def test_copy_check_ok(tmp_path, capsys, fonts):
+    root = cc_app(tmp_path, FR_OK)
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 0, lines
+    assert "errors=0 warnings=0" in summary(lines)
+
+
+def test_copy_check_structure(tmp_path, capsys, fonts):
+    fr = {"a": {"headline": "Hello *monde", "kicker": ""}, "c": {"headline": "x"}}
+    root = cc_app(tmp_path, fr)
+    code, lines = run(root, capsys, "copy-check")
+    text = "\n".join(lines)
+    assert code == 1
+    assert "fr-FR b: slide missing" in text
+    assert "fr-FR a.kicker: empty" in text
+    assert "fr-FR a.headline: unbalanced *" in text
+    fr = {"a": {"headline": "Hello"}, "b": {"headline": "Deux", "sub": "Une", "bogus": "x"}}
+    write_copy(root, "fr-FR", fr)
+    code, lines = run(root, capsys, "copy-check", "-v")
+    text = "\n".join(lines)
+    assert "fr-FR a.kicker: field missing" in text
+    assert "WARN copy-check fr-FR b.bogus unknown field" in text
+
+
+def test_copy_check_newlines(tmp_path, capsys, fonts):
+    fr = {"a": {"headline": "Hello\\nmonde\\nde\\nla", "kicker": "Premium"},
+          "b": {"headline": "\\nDeux", "sub": "Une \\nsub"}}
+    root = cc_app(tmp_path, fr, copy={"sources": ["en-US"]})
+    code, lines = run(root, capsys, "copy-check")
+    text = "\n".join(lines)
+    assert "fr-FR a.headline: 4 lines, max 3" in text
+    assert "fr-FR b.headline: line break at start/end" in text
+    assert "fr-FR b.sub: space next to line break" in text
+
+
+def test_copy_check_cjk_needs_explicit_break(tmp_path, capsys, fonts):
+    locales = {"en-US": {"app": "en", "tier": "R"}, "ja-JP": {"app": "ja", "tier": "R"}}
+    ja = {"a": {"headline": "日本語のテスト日本語のテスト", "kicker": "Premium"},
+          "b": {"headline": "日本語", "sub": "テスト"}}
+    root = cc_app(tmp_path, FR_OK, extra={"ja-JP": ja}, locales=locales)
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 1
+    assert any("ja-JP a.headline" in l and "explicit" in l for l in lines)
+    ja["a"]["headline"] = "日本語のテスト\\n日本語のテスト"
+    write_copy(root, "ja-JP", ja)
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 0, lines
+    # punctuation is a break point too: each run fits one line
+    ja["a"]["headline"] = "日本語のテスト!日本語のテスト"
+    write_copy(root, "ja-JP", ja)
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 0, lines
+
+
+def test_copy_check_budget(tmp_path, capsys, fonts):
+    fr = dict(FR_OK, a={"headline": "Hello monde de la terre", "kicker": "Premium"})
+    root = cc_app(tmp_path, fr, copy={"sources": ["en-US"], "budget": {"headline": 1.4}})
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 1
+    assert "ERR copy-check fr-FR a.headline: over budget w=23 max=15.4" in lines
+    # absolute per-layout budget wins over the ratio
+    edit_cfg(root, lambda d: d["copy"].update(budget_by_layout={"hero": {"headline": 30}}))
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 0, lines
+
+
+def test_copy_check_glossary(tmp_path, capsys, fonts):
+    fr = dict(FR_OK, a={"headline": "Bonjour monde", "kicker": "Premium"})
+    root = cc_app(tmp_path, fr)
+    (root / "l10n").mkdir()
+    (root / "l10n/glossary.yaml").write_text("version: 1\ndo_not_translate:\n  - Hello\n  - Premium\n")
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 1
+    assert "ERR copy-check fr-FR a.headline: glossary term 'Hello' missing" in lines
+    assert not any("Premium" in l for l in lines)
+
+
+def test_copy_check_tofu_and_fallback_font(tmp_path, capsys, fonts):
+    # Q is only in SynthB (installed, not in the stack) -> warning; W is nowhere -> tofu
+    fr = dict(FR_OK, a={"headline": "Hello Q monde", "kicker": "Premium"},
+              b={"headline": "Hello W", "sub": "Une sub"})
+    root = cc_app(tmp_path, fr)
+    code, lines = run(root, capsys, "copy-check", "-v")
+    assert code == 1
+    assert "ERR copy-check fr-FR b.headline tofu U+0057" in lines
+    assert "WARN copy-check fr-FR a.headline fallback-font U+0051" in lines
+    assert "warnings=1" in summary(lines)
+
+
+def test_copy_check_panorama_needs_list(tmp_path, capsys, fonts):
+    slides = [{"id": "a", "layout": "panorama", "screen": "a"}, {"id": "b", "layout": "hero", "screen": "b"}]
+    root = cc_app(tmp_path, FR_OK, slides=slides)
+    write_copy(root, "en-US", dict(EN, a=[{"headline": "One"}, {"headline": "Two"}]))
+    code, lines = run(root, capsys, "copy-check")
+    assert any("fr-FR a: panorama needs a list" in l for l in lines)
+    write_copy(root, "fr-FR", dict(FR_OK, a=[{"headline": "Un"}, {"headline": "Deux"}]))
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 0, lines
+
+
+def test_width_of():
+    assert fshots.width_of("a*b*\\nc") == 3
+    assert fshots.width_of("日本") == 4
+
+
+# --------------------------------------------------------------------------- capture protocol + flow
+
+CANNED = """\
+flutter: some noise
+00:03 +0: loading
+STORE locale en
+STORE step launch
+STORE shot 01_hero 1320x2868
+STORE retry 02_strip 1/3: timeout
+STORE shot 02_strip 1320x2868
+STORE locale-done en 31s
+[queue] waiting
+STORE locale fr
+STORE shot 01_hero 1320x2868
+STORE fail 02_strip: tap target not found
+"""
+
+
+def test_log_splitter(tmp_path):
+    sp = fshots.LogSplitter(tmp_path / "logs")
+    for line in CANNED.splitlines(keepends=True):
+        sp.feed(line)
+    sp.close()
+    assert sp.done == {"en": "31s"}
+    assert sp.shots == {"en": ["01_hero", "02_strip"], "fr": ["01_hero"]}
+    assert sp.retries == 1
+    assert sp.issues["fr"] == "fail 02_strip: tap target not found"
+    assert sp.issues["en"].startswith("retry 02_strip")
+    en = (tmp_path / "logs/en.log").read_text()
+    fr = (tmp_path / "logs/fr.log").read_text()
+    assert "STORE locale-done en 31s" in en and "STORE locale fr" not in en
+    assert "[queue] waiting" not in en and "[queue] waiting" not in fr
+    assert "STORE fail 02_strip" in fr and "flutter: some noise" not in fr
+    assert "flutter: some noise" in (tmp_path / "logs/_run.log").read_text()
+
+
+def test_parse_protocol():
+    assert fshots.parse_protocol("flutter: STORE locale-done zh 12s") == ("locale-done", "zh 12s")
+    assert fshots.parse_protocol("STORESHOT") is None
+    assert fshots.parse_protocol("nothing") is None
+
+
+class FakeSim:
+    def __init__(self, booted=()):
+        self.booted = list(booted)
+        self.calls = []
+
+    def install(self, monkeypatch):
+        monkeypatch.setattr(fshots, "booted_sims", lambda: list(self.booted))
+        monkeypatch.setattr(fshots, "sim_boot", lambda u: self.calls.append(("boot", u)))
+        monkeypatch.setattr(fshots, "sim_shutdown", lambda u: self.calls.append(("down", u)))
+
+
+def fake_flutter(root, fail_once=None, attempts=None):
+    """run_process stand-in: writes captures and protocol lines for the requested locales."""
+    state = {"n": 0}
+
+    def fake(cmd, cwd, on_line, idle_seconds):
+        state["n"] += 1
+        defs = dict(c[len("--dart-define="):].split("=", 1) for c in cmd if c.startswith("--dart-define="))
+        out = Path(defs["OUT"])
+        shots = [s for s in defs["SHOTS"].split(",") if s] or ["a", "b"]
+        if attempts is not None:
+            attempts.append(defs["LOCALES"])
+        for code in defs["LOCALES"].split(","):
+            on_line("STORE locale %s\n" % code)
+            if fail_once == code and state["n"] == 1:
+                on_line("STORE fail a: boom\n")
+                continue
+            for i, s in enumerate(shots):
+                mkpng(out / code / defs["DEVICE"] / ("%02d_%s.png" % (i + 1, s)), SIZE, seed=i)
+                on_line("STORE shot %02d_%s 40x80\n" % (i + 1, s))
+            on_line("STORE locale-done %s 3s\n" % code)
+        return 0, None
+
+    return fake
+
+
+def test_capture_flow_retry_and_markers(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path, devices=("iphone", "ipad"))
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    attempts = []
+    monkeypatch.setattr(fshots, "run_process", fake_flutter(root, fail_once="fr", attempts=attempts))
+    code, lines = run(root, capsys, "capture")
+    assert code == 0, lines
+    s = summary(lines)
+    assert "locales=4/4" in s and "retries=1" in s and "shots=8" in s
+    assert attempts[0] == "en,fr" and attempts[1] == "fr"
+    assert ("down", "UDID-PHONE") in sim.calls and sim.calls[-1] == ("down", "UDID-PAD")
+    assert (root / "build/store_shots/captures/en/iphone/.done").is_file()
+    # second run: everything is done, no flutter launch
+    attempts.clear()
+    code, lines = run(root, capsys, "capture")
+    assert code == 0 and attempts == []
+    code, lines = run(root, capsys, "capture", "--fresh", "--devices", "iphone")
+    assert attempts == ["en,fr"]
+
+
+def test_capture_failure_reports_log(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    FakeSim().install(monkeypatch)
+
+    def always_fail(cmd, cwd, on_line, idle_seconds):
+        on_line("STORE locale en\n")
+        on_line("STORE fail a: boom\n")
+        return 1, None
+
+    monkeypatch.setattr(fshots, "run_process", always_fail)
+    code, lines = run(root, capsys, "capture", "--locales", "en-US")
+    assert code == 1
+    assert any(l.startswith("ERR capture iphone/en: fail a: boom log=") and l.endswith("en.log") for l in lines)
+    assert "locales=0/1" in summary(lines)
+
+
+def test_capture_busy_and_shutdown_others(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    sim = FakeSim(booted=[("OTHER", "iPhone 17")])
+    sim.install(monkeypatch)
+    monkeypatch.setattr(fshots, "run_process", fake_flutter(root))
+    code, lines = run(root, capsys, "capture")
+    assert code == 3 and any(l.startswith("ERR capture busy: iPhone 17 booted") for l in lines)
+    code, lines = run(root, capsys, "capture", "--shutdown-others")
+    assert code == 0 and ("down", "OTHER") in sim.calls
+
+
+def test_capture_booted_asc_sim_is_someone_elses(tmp_path, capsys, monkeypatch):
+    # fshots always shuts its own simulators down, so a booted config simulator
+    # belongs to another session: never use it or shut it down
+    root = make_app(tmp_path)
+    sim = FakeSim(booted=[("UDID-PHONE", "ASC 6.9")])
+    sim.install(monkeypatch)
+    monkeypatch.setattr(fshots, "run_process", fake_flutter(root))
+    code, lines = run(root, capsys, "capture")
+    assert code == 3 and any("busy: ASC 6.9" in l for l in lines)
+    assert sim.calls == []
+
+
+def test_capture_all_done_touches_no_simulator(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    monkeypatch.setattr(fshots, "run_process", fake_flutter(root))
+    assert run(root, capsys, "capture")[0] == 0
+    assert sim.calls == [("boot", "UDID-PHONE"), ("down", "UDID-PHONE")]
+    # a captions-only refresh while another session holds a simulator
+    sim.booted = [("UDID-PHONE", "ASC 6.9")]
+    sim.calls.clear()
+    code, lines = run(root, capsys, "capture")
+    assert code == 0 and "cached=yes" in summary(lines) and sim.calls == []
+    # a --shots run recaptures even when markers say done
+    sim.booted = []
+    attempts = []
+    monkeypatch.setattr(fshots, "run_process", fake_flutter(root, attempts=attempts))
+    code, lines = run(root, capsys, "capture", "--shots", "a")
+    assert code == 0 and attempts == ["en,fr"]
+
+
+def test_capture_shuts_down_on_exception(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    sim = FakeSim()
+    sim.install(monkeypatch)
+
+    def boom(*a, **k):
+        raise RuntimeError("kaput")
+
+    monkeypatch.setattr(fshots, "run_process", boom)
+    with pytest.raises(RuntimeError):
+        run(root, capsys, "capture")
+    assert sim.calls[-1] == ("down", "UDID-PHONE")
+
+
+def test_capture_missing_shot_after_done(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    FakeSim().install(monkeypatch)
+
+    def partial(cmd, cwd, on_line, idle_seconds):
+        defs = dict(c[len("--dart-define="):].split("=", 1) for c in cmd if c.startswith("--dart-define="))
+        on_line("STORE locale en\n")
+        mkpng(Path(defs["OUT"]) / "en/iphone/01_a.png")
+        on_line("STORE locale-done en 1s\n")
+        return 0, None
+
+    monkeypatch.setattr(fshots, "run_process", partial)
+    code, lines = run(root, capsys, "capture", "--locales", "en-US", "--retries", "0")
+    assert code == 1 and any("missing shots: b" in l for l in lines)
+    assert not (root / "build/store_shots/captures/en/iphone/.done").exists()
+
+
+# --------------------------------------------------------------------------- render staging / install
+
+def test_stage_and_install_naming(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    fill_captures(root, codes=("en", "fr"))
+    cfg = fshots.Cfg(root, root / "store_shots.yaml")
+    dev = cfg.devices["iphone"]
+    out = fshots.Out("render")
+    stale = dev.promo.screens_dir / "en-US/old.png"
+    mkpng(stale)
+    staged = fshots.stage_screens(cfg, dev, ["en-US", "fr-FR"], cfg.capture_dir, out)
+    assert staged == ["en-US", "fr-FR"] and not stale.exists()
+    assert sorted(p.name for p in (dev.promo.screens_dir / "fr-FR").glob("*.png")) == ["a.png", "b.png"]
+    run_dir = tmp_path / "run"
+    for loc in ("en-US", "fr-FR", "ru-RU"):
+        mkpng(run_dir / loc / "phone" / "01_a.png")
+        mkpng(run_dir / loc / "phone" / "02_b.png")
+    n = fshots.install_renders(cfg, dev, run_dir, ["en-US", "fr-FR", "ru-RU"], out)
+    assert n == 6
+    assert (root / "assets/appstore/1.0.0/ru-RU/iphone-6.9/02-b.png").is_file()
+    assert out.errors == 0
+
+
+def test_render_command_with_fake_generator(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    fill_captures(root, codes=("en", "fr"))
+    calls = []
+
+    def fake_gen(engine, promo_path, locales, out_dir, log_path):
+        calls.append(list(locales))
+        run_dir = Path(out_dir) / "app_store_promo_generator/demo/20260101_000000"
+        for loc in locales:
+            mkpng(run_dir / loc / "phone" / "01_a.png")
+            mkpng(run_dir / loc / "phone" / "02_b.png")
+        (run_dir / "qa_report.md").write_text("# qa")
+        (run_dir / "qa_report.json").write_text(json.dumps({"issues": [
+            {"level": "error", "locale": "en-US", "slide": "a", "message": "aspect ratio above 2:1 (2.1)"},
+            {"level": "warning", "locale": "ru-RU", "slide": "a", "message": "screen not localised"},
+            {"level": "warning", "locale": "ru-RU", "slide": "b", "message": "screen not localised"}]}))
+        return run_dir
+
+    monkeypatch.setattr(fshots, "run_generator", fake_gen)
+    code, lines = run(root, capsys, "render")
+    assert code == 0, lines
+    assert calls == [["en-US", "fr-FR", "ru-RU"]]
+    s = summary(lines)
+    assert "images=6" in s and "warnings=2" in s and "qa_report.md" in s
+    assert (root / "assets/appstore/1.0.0/fr-FR/iphone-6.9/01-a.png").is_file()
+    assert (root / "promo/screens-iphone/en-US/a.png").is_file()
+
+    # a real QA error is reported and fails the run
+    def bad_gen(engine, promo_path, locales, out_dir, log_path):
+        run_dir = fake_gen(engine, promo_path, locales, out_dir, log_path)
+        (run_dir / "qa_report.json").write_text(json.dumps({"issues": [
+            {"level": "error", "locale": "de-DE", "slide": "b", "message": "text overflow"}]}))
+        return run_dir
+
+    monkeypatch.setattr(fshots, "run_generator", bad_gen)
+    code, lines = run(root, capsys, "render", "--locales", "fr-FR")
+    assert code == 1 and "ERR render iphone de-DE b text overflow" in lines
+
+
+def test_qa_issues_ignores_aspect_ratio(tmp_path):
+    (tmp_path / "qa_report.json").write_text(json.dumps({"issues": [
+        {"level": "error", "locale": "x", "slide": "a", "message": "aspect ratio above 2:1"},
+        {"level": "error", "locale": "x", "slide": "b", "message": "tofu"}]}))
+    errors, warns = fshots.qa_issues(tmp_path)
+    assert errors == [("x", "b", "tofu")] and warns == 0
+
+
+def test_generator_cmd_engines(monkeypatch, tmp_path):
+    monkeypatch.setenv("FSHOTS_GENERATOR", str(tmp_path / "gen.py"))
+    cmd, env = fshots.generator_cmd("s4m", "p.json", ["en-US", "fr-FR"], "/o")
+    assert cmd[:3] == ["s4m", "run", "gen.py"] and "locales=en-US,fr-FR" in cmd and env == {}
+    cmd, env = fshots.generator_cmd("uv", "p.json", ["en-US"], "/o")
+    assert cmd[0] == "uv" and "--locales" in cmd and env == {"SCRIPT4ME_OUTPUT_DIR": "/o"}
+
+
+def test_status(tmp_path, capsys):
+    root = make_app(tmp_path)
+    fill_renders(root, locs=("en-US",))
+    code, lines = run(root, capsys, "status")
+    assert code == 0
+    assert "status iphone captured=0/2 R=1/2 C=0/1 P=0/1 baseline=none" in lines
