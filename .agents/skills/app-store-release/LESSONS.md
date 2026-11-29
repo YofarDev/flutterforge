@@ -10,7 +10,7 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - 2026-11-28 screenshots: apps with a capture harness (unrot integration test, who_made_this_movie fake-world) give real-UI shots in every locale fast; apps without one (comic_bubble, la_cabine) end with en-only captures for most locales → build a screenshot/demo harness per app.
 - 2026-11-28 screenshots: premium flag set via `defaults write` is reset by RevenueCat at launch → test ads stay visible; crop or add a screenshot mode.
 - 2026-11-28 screenshots: sim screenshot pixels are 3x points on iPhone (2x iPad) when mapping taps.
-- 2026-11-28 screenshots: captions must match reality (comic_bubble premium-locked shapes; who_made_this_movie "1,000+ posters" vs 668 in the pool) → check every caption number against the app.
+- 2026-11-28 screenshots: captions must match reality (comic_bubble premium-locked shapes; who_made_this_movie "1,000+ posters": verified against the DB, 1,262 films with posters, so true — count from the shipped data, never from memory or notes) → check every caption number against the app.
 
 ## 2026-11-28 comic_bubble: screenshot harness (real app, per locale)
 - Repetitive screenshots (same demo photo in most shots) hurt conversion. Fix: a `SCREENSHOT_MODE` dart-define (default false, read only in composition roots) swapping DI registrations (fake Premium entitlement repo, no-op ads/consent, silent review prompt, no Firebase) + an integration test that seeds distinct demo projects and drives the real UI per locale. Unit test asserts the flag is off by default. Cost: ~2.8 min per locale per device.
