@@ -88,7 +88,17 @@ for script in "$REPO_ROOT"/scripts/*.sh "$REPO_ROOT"/remove_counter.sh; do
 done
 ok "all scripts parse under $SYSTEM_BASH ($SYSTEM_BASH_VERSION)"
 
-# -- 3. Run the harness ---------------------------------------------------------
+# -- 3. ARB gate unit tests (scripts/farb.py; pytest via uv, seconds) ---------
+step "ARB gate unit tests (tools/test_farb.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with 'babel>=2.16' --with 'pyyaml>=6' \
+       pytest -q -p no:cacheprovider tools/test_farb.py ); then
+  ok "farb tests passed"
+else
+  fail "farb tests failed."
+  exit 1
+fi
+
+# -- 4. Run the harness ---------------------------------------------------------
 if [ "$FULL" = true ]; then
   if [ -z "$ARTIFACTS_DIR" ]; then
     ARTIFACTS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/flutterforge-smoke-artifacts.XXXXXX")"

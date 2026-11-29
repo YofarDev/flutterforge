@@ -11,7 +11,7 @@ counterpart of this document is `scripts/verify_template.sh` (see
 | ----------- | ------------------------- | ----------------------------------------------- |
 | Flutter SDK | 3.50.0 (stable channel)   | Verified November 2026 (full smoke). CI pins this lane. |
 | Dart SDK    | 3.14.0                    | Ships with Flutter 3.50.0.                      |
-| uv          | any recent (≥ 0.12 verified) | Required by `fgen`/`fstr`/`fl10n`/`fimp`/`remove_counter.sh` and the root test harness. |
+| uv          | any recent (≥ 0.12 verified) | Required by `fgen`/`fstr`/`fl10n`/`farb`/`fimp`/`remove_counter.sh` and the root test harness. |
 | Bash        | ≥ 3.2 (macOS stock)       | See the shell contract below.                   |
 | OS          | macOS (arm64) and Linux   | Both exercised in CI (macOS: baseline lane only). |
 

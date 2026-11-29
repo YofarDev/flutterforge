@@ -261,7 +261,8 @@ each target plural against this table.
 | Glossary: do-not-translate terms present verbatim; fixed terms used | own | yes |
 | Script check: letters belong to the expected Unicode script (catches wrong-language or untranslated output); target ≠ source for strings over 3 words | stdlib `unicodedata` | yes |
 | Same newline count, leading/trailing whitespace, ellipsis/colon endings | own | yes |
-| Length ratio over 1.8× the English source, or over `x-maxLength` | own | warn |
+| Over `x-maxLength` (ARB `@key`) or glossary `max_length` (East Asian wide characters count 2) | own | yes |
+| Length ratio over 1.8× the English source | own | warn |
 | Cross-lingual similarity EN↔target below a threshold to calibrate | LaBSE (Apache-2.0, about 0.5 B, CPU OK, 109 languages, <https://huggingface.co/sentence-transformers/LaBSE>, V) via `sentence-transformers` (Apache-2.0) | warn |
 | Back-translation by a *different* small model, chrF vs source | `sacrebleu` (Apache-2.0, 2.6.0, V) | warn |
 | Reference-free QE score (optional, heavier) | MetricX-24 hybrid large, QE mode (code and checkpoints Apache-2.0, <https://github.com/google-research/metricx>, V; Mac CPU/MPS speed U) | warn |
@@ -278,14 +279,18 @@ authorization (<https://huggingface.co/Unbabel/XCOMET-XL>, V). The apps are comm
 
 None runs the checks above. The gate is the valuable part, and it is small.
 
-### 6.4 Where it lives (proposed follow-up, not built)
+### 6.4 Where it lives
 
-1. **`scripts/farb.sh check`:** the deterministic gate (blocking rows). Pure Python via `uv` plus Babel; it runs in
-   seconds. Called by `fverify.sh` when `lib/**/app_*.arb` exist.
-2. **`scripts/farb.sh score <lang>`:** LaBSE, back-translation and optional MetricX. Writes `l10n_report.md` with the
-   flagged keys. Advisory only.
-3. **Skill `app-localization`:** the §6.2 loop as a subagent brief (batching, prompts, escalation), plus the glossary
-   format.
+1. **`scripts/farb.sh check [arb-dir] [--lang xx] [--glossary path]`** (built 2026-11-29). This is the deterministic
+   gate for the blocking rows above, plus `max-length` from `@key.x-maxLength` or the glossary.
+   - Pure Python via `uv` plus Babel and PyYAML, in seconds.
+   - Prints one `file:key: rule: message` line per failure and exits 1 on any.
+   - `fverify.sh` runs it when the app has ARB files and uv is installed.
+2. **`scripts/farb.sh score <lang>`:** stub. LaBSE, back-translation and optional MetricX remain to build; the result
+   will be advisory, written to `l10n_report.md`.
+3. **Skill [app-localization](../../app-localization/SKILL.md):** the §6.2 loop as copy-paste briefs (Haiku translator,
+   Sonnet escalation), the batch merge helper, the wiring checklist, and the glossary format
+   ([glossary.example.yaml](../../app-localization/glossary.example.yaml) → `<app>/l10n/glossary.yaml`).
 4. **`fstr.sh` extension (later):** keep EN+FR, add `--description` and `--max-length`, so every new key is born with
    context.
 
@@ -327,7 +332,7 @@ locale, A/B it with Apple Product Page Optimization against real captures.
 
 ## 8. Per-language checklist (what "translated" means)
 
-1. ARB complete (no English fallback), and `farb.sh check` (or, until it exists, the §6.3 blocking rows by hand) green.
+1. ARB complete (no English fallback), and `./scripts/farb.sh check` green (the `app-localization` skill runs the loop).
 2. Flutter: locale in `supportedLocales`, `GlobalMaterialLocalizations` delegates present.
 3. iOS: language in `CFBundleLocalizations` plus `<lang>.lproj/InfoPlist.strings` (permission strings, ATT); the
    `ios-readiness` audit checks this. Android: `locales_config.xml` / `resourceConfigurations` if the app restricts them.

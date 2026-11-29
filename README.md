@@ -120,7 +120,7 @@ Additional rules:
 These scripts are automatically copied to your project's `./scripts` folder:
 
 Run app tools from a generated application's root. Bash and Flutter/Dart must
-be on `PATH`; `fgen`, `fstr`, `fl10n`, `fimp`, and the separate Counter removal
+be on `PATH`; `fgen`, `fstr`, `fl10n`, `farb`, `fimp`, and the separate Counter removal
 script also require `uv`.
 
 | Script                                         | Purpose                                               |
@@ -135,6 +135,7 @@ script also require `uv`.
 | `./scripts/fimp.sh`                          | Preview proposed import repairs (writes nothing). `--apply` repairs unambiguous broken imports, then re-runs analysis; verification failure is reported and edits retained. |
 | `./scripts/fcheck.sh [package_name]`         | Inventory dependencies or list one package's direct imports (review aid only; inspect exports, indirect usage, code generation, assets and platform channels before changing dependencies) |
 | `./scripts/fl10n.sh`                         | Find hardcoded user-facing strings needing l10n      |
+| `./scripts/farb.sh check [arb-dir] [--lang xx] [--glossary path]` | Blocking ARB translation gate (keys, placeholders, ICU syntax, CLDR plural categories, glossary terms, script, length); read-only, one line per failure. Run by `fverify.sh` when uv is installed. |
 | `./scripts/sync_skills.sh [--check] [--user]` | Check drift without writing (`--check`), or copy every canonical skill file into matching existing optional targets (a target symlinked into another checkout's canonical `.agents/skills/` is never written). `--user` additionally targets user-level copies when requested; missing directories are skipped and extras retained. |
 
 The generator also copies `./remove_counter.sh` to the app root. It deletes

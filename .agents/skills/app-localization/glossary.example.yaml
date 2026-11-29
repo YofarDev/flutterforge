@@ -1,0 +1,43 @@
+# Copy to <app root>/l10n/glossary.yaml and fill it before translating the first new language.
+# Read by translator subagents (app-localization skill) and enforced by ./scripts/farb.sh check.
+
+version: 1
+
+# Kept verbatim in every language. Enforced: when a source (template) string contains the term
+# (case-sensitive, whole word), every translation must contain it unchanged.
+do_not_translate:
+  - Comic Bubble        # app name
+  - Premium             # paywall tier name, as shown in the stores
+
+# Fixed translations. Enforced: when a source string contains `source` (case-insensitive, whole
+# word) and the language is listed, the translation must contain one of the accepted forms
+# (case-insensitive substring, so a stem covers inflected forms). Keys: Flutter locale (pt_BR)
+# or language (pt); the full locale wins.
+terms:
+  - source: speech bubble
+    note: the comic balloon around dialogue, not a soap bubble
+    translations:
+      fr: bulle
+      de: [Sprechblase]   # stem also matches "Sprechblasen"
+      ja: 吹き出し
+      pl: [dymek, dymk]   # dymek / dymku / dymki…
+
+# Guidance only (not enforced): forms of address and tone per language.
+register:
+  fr: tutoiement (tu), friendly
+  de: du
+  es: tú
+  ja: です/ます polite form
+  ko: 해요체 polite form
+
+# Max display width per key (characters; East Asian wide characters count 2). Enforced.
+# The same limit can live in the template ARB as "@key": {"x-maxLength": 12}; this file wins.
+max_length:
+  playButton: 12
+
+# Keys whose translation may legitimately equal the English source (skips the `untranslated` rule).
+allow_identical:
+  - appName
+
+notes: |
+  Casual, playful tone. Short UI labels. Never translate currency or product names.

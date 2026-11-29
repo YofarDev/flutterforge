@@ -5,6 +5,8 @@
 # Runs, in order:
 #   1. dart format --output=none --set-exit-if-changed <source dirs>  (CHECK only —
 #      without --fix this script never rewrites files)
+#   1b. scripts/farb.sh check — the ARB translation gate (when the app has
+#      ARB files and uv is installed)
 #   2. flutter analyze
 #   3. flutter test via scripts/ftest.sh (one aggregated entrypoint; the
 #      architecture gate runs whenever lib/ changed since its last green run)
@@ -147,6 +149,25 @@ else
   fail "Run 'dart format $FORMAT_DIRS' (or './scripts/fverify.sh --fix'). Continuing with analysis and tests."
 fi
 
+# -- 1b. ARB translation gate (non-mutating) -------------------------------------
+# scripts/farb.sh check: keys, placeholders, ICU syntax, CLDR plural categories,
+# glossary terms, script and length rules for every translated ARB file. Runs
+# only when the app has a template ARB; needs uv (skipped with a notice when uv
+# is missing, e.g. on a CI image without it). A failure does not stop the run,
+# like the format check, so analysis and tests still report in the same pass.
+ARB_OK=true
+if [ -f "$SCRIPT_DIR/farb.sh" ] && { [ -f l10n.yaml ] || [ -f lib/l10n/app_en.arb ]; }; then
+  step "ARB gate (scripts/farb.sh check)"
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "[verify] uv not found — ARB gate skipped (install uv to enforce it)."
+  elif bash "$SCRIPT_DIR/farb.sh" check; then
+    ok "ARB files pass"
+  else
+    ARB_OK=false
+    fail "ARB gate failed — fix the translations listed above. Continuing with analysis and tests."
+  fi
+fi
+
 # -- 2. Static analysis ---------------------------------------------------------
 step "flutter analyze"
 if fqueue_nice flutter analyze --no-pub; then
@@ -169,6 +190,11 @@ else
 fi
 
 ELAPSED=$((SECONDS - START_TS))
+if [ "$ARB_OK" = false ]; then
+  echo ""
+  fail "analyze ✓   test ✓   but the ARB gate FAILED (${ELAPSED}s) — see the ARB step above."
+  exit 1
+fi
 if [ "$FORMAT_OK" = false ]; then
   echo ""
   fail "analyze ✓   test ✓   but formatting is NOT compliant (${ELAPSED}s) — see the format step above."

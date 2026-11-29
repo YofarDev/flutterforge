@@ -144,7 +144,7 @@ const List<String> requiredTemplatePaths = <String>[
 ///
 /// Categories (see README.md "Shipped tooling"):
 /// - standard app tools: `fverify`, `ftest` (with the machine-wide queue
-///   helper `fqueue`, sourced by both), `fgen`, `fstr`, `fl10n`;
+///   helper `fqueue`, sourced by both), `fgen`, `fstr`, `fl10n`, `farb`;
 /// - included advisory/optional tools: `fanal`, repaired `fimp`, advisory
 ///   `fdead`, `fcheck`, explicit `sync_skills`.
 ///
@@ -161,6 +161,7 @@ const List<String> shippedScripts = <String>[
   'scripts/fgen.sh',
   'scripts/fstr.sh',
   'scripts/fl10n.sh',
+  'scripts/farb.sh',
   'scripts/fanal.sh',
   'scripts/fimp.sh',
   'scripts/fdead.sh',
@@ -172,6 +173,7 @@ const List<String> shippedScripts = <String>[
 /// Supporting files shipped with app scripts, also explicitly allowlisted.
 const List<String> shippedScriptAssets = <String>[
   'scripts/fimp.py',
+  'scripts/farb.py',
   'scripts/render_feature.py',
   'scripts/fwire.py',
   'scripts/feature_templates/barrel.dart.tpl',

@@ -2,7 +2,7 @@
 
 - The table below is the complete tool catalogue; do not read the README to choose a tool. Open [README.md → CLI Tools](README.md#cli-tools) (generated app) or [template-README.md → CLI Tools](template-README.md#cli-tools) (template repository) only when a tool's exact arguments or failure behavior matter.
 - Use the repository-local commands below from the project root. Personal shell aliases (`fgen`, `fstr`, etc.) are optional and must not be assumed to exist.
-- Project skills live in `.agents/skills/<name>/SKILL.md` (the canonical source; edit it rather than synchronized copies). If your agent does not list them, skim their frontmatter `description` to pick one. Read [flutter-architecture](.agents/skills/flutter-architecture/SKILL.md) before adding a feature or refactoring.
+- Project skills live in `.agents/skills/<name>/SKILL.md` (the canonical source; edit it rather than synchronized copies). If your agent does not list them, skim their frontmatter `description` to pick one. Read [flutter-architecture](.agents/skills/flutter-architecture/SKILL.md) before adding a feature or refactoring, and [app-localization](.agents/skills/app-localization/SKILL.md) before translating the app into new languages.
 
 # Available tools
 
@@ -16,6 +16,7 @@ These commands are included in generated apps. Select the tool relevant to the t
 | `./scripts/fgen.sh feature_name [--with-service] [--with-dto]` | Add a new feature. | Writes a lean scaffold with its module, barrel, tests and translations, and wires the module into DI, router and the DI test at the `// fgen:` markers; refuses existing feature directories. |
 | `./scripts/fstr.sh key "French" "English" [key "French" "English"]...` | Add localization keys. | Updates both ARB files once and regenerates localization once; pass several triples in one call. Placeholders must match; keys must be new. |
 | `./scripts/fl10n.sh` | Find hardcoded user-facing strings. | Read-only scan; review findings, then add keys with `./scripts/fstr.sh`. |
+| `./scripts/farb.sh check [arb-dir] [--lang xx]` | After writing or changing translations (ARB files). | Read-only, blocking gate: keys, placeholders, ICU syntax, CLDR plural categories, glossary (`l10n/glossary.yaml`), script, length. One line per failure, non-zero exit; `fverify.sh` runs it when uv is present. `score` is a stub. |
 | `./scripts/fimp.sh` then `./scripts/fimp.sh --apply` | Investigate and repair broken imports. | Preview writes nothing. Apply repairs static URI tokens; edits remain if analysis or unresolved repairs cause failure. Review proposals first. |
 | `./scripts/fdead.sh` | Investigate potentially unreferenced files. | Advisory, read-only scan; never deletes files and cannot prove deletion is safe. |
 | `./scripts/fcheck.sh [package_name]` | Review dependencies or one package's direct imports. | Advisory, read-only inventory; inspect indirect usage, exports, code generation, assets, and platform channels before removal. |
@@ -23,7 +24,7 @@ These commands are included in generated apps. Select the tool relevant to the t
 | `./scripts/sync_skills.sh --check` / `./scripts/sync_skills.sh` | Check skill drift / synchronize edited canonical skills. | Check is read-only; sync updates matching skills in existing optional project targets. `--user` also targets existing user-level copies; use only when that scope is requested. |
 | `./remove_counter.sh` | Remove the untouched Counter demo from a freshly generated app when requested. | Deletes Counter files and rewrites demo wiring/tests. Review the diff and run the app quality gate afterward. |
 
-Prerequisites: Bash and Flutter/Dart on `PATH`; `uv` is also required by `fgen`, `fstr`, `fl10n`, `fimp`, and `remove_counter.sh`. See the README catalogue for arguments, limitations, and failure behavior. `fimp.py`, `render_feature.py`, and `feature_templates/` are supporting assets invoked by the shell tools.
+Prerequisites: Bash and Flutter/Dart on `PATH`; `uv` is also required by `fgen`, `fstr`, `fl10n`, `farb`, `fimp`, and `remove_counter.sh`. See the README catalogue for arguments, limitations, and failure behavior. `fimp.py`, `render_feature.py`, and `feature_templates/` are supporting assets invoked by the shell tools.
 
 The FlutterForge template repository intentionally has no `pubspec.yaml`. Its own gate is `./scripts/verify_template.sh`; use `--full` for real generated-app smoke checks when changing generation or shipped tooling. Run app preparation and `./scripts/fverify.sh` inside a generated app. `verify_template.sh`, `tools/test_template.py`, and `personal_tools/` are template-repository tools and are not installed into generated apps.
 
