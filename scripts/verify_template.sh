@@ -98,6 +98,16 @@ else
   exit 1
 fi
 
+# -- 3b. Store-screenshot pipeline unit tests (scripts/fshots.py; pytest via uv) -
+step "store-shots pipeline unit tests (tools/test_fshots.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' --with fonttools \
+       pytest -q -p no:cacheprovider tools/test_fshots.py ); then
+  ok "fshots tests passed"
+else
+  fail "fshots tests failed."
+  exit 1
+fi
+
 # -- 4. Run the harness ---------------------------------------------------------
 if [ "$FULL" = true ]; then
   if [ -z "$ARTIFACTS_DIR" ]; then
