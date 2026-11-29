@@ -74,7 +74,9 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
 - 2.3.7: unique name, <=30 chars; no trademarked terms, popular app names, prices, or irrelevant phrases; **subtitles must not
   reference other apps or make unverifiable product claims**.
 - 2.3.8: metadata appropriate for a 4+ audience; "For Kids"/"For Children" reserved for the Kids category; name and icons similar.
-- 2.3.10: do not mention other platforms ("Android", "Google Play") in metadata or imagery.
+- 2.3.10: do not mention other platforms ("Android", "Google Play") in metadata or imagery. OBS: enforcement is late, not absent:
+  a subtitle with "Android" passed ~6 weeks of updates before being flagged, together with "Free" / "5 GB free" screenshot captions
+  under 2.3.7. Platform names are accepted in the (hidden) keyword field by the same report, pending confirmation.
 - 2.3.12 What's New: describe significant changes; generic text allowed for small fixes.
 - 2.3.13 In-App Events: accurate metadata, deep link to the right place. 2.3.14 creative assets: no unverifiable claims, no prices.
 - **APPLE** Name advice: "simple, memorable, easy to spell, hints at what your app does". Subtitle: summarise the app, avoid generic
@@ -93,6 +95,14 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
   <https://developer.apple.com/news/?id=ljpl7kyn>, <https://developer.apple.com/app-store/asset-best-practices/>,
   <https://developer.apple.com/help/app-store-connect/reference/app-information/creative-assets-specifications>.
   Apple makes no ranking claim for them. Treat as a conversion/visibility asset, optional.
+- **OBS (practitioners, Oct-Nov 2026; check Apple's specs page before producing)** Header exactly 3840x1646; search result 3:2,
+  1920x1280 to 3840x2560; one universal file 5244x2950; PNG, no transparency; video 5-30 s, muted in search. Safe area is only in
+  Apple's Figma/PSD templates: about 1920x824 centred (~43% of the image). Not allowed: prices/discounts, URLs, awards or Apple badges
+  you did not get, other platforms' logos, anything above a 4+ rating. Reviewed separately from builds (reports: 46-68 h for images,
+  70 h to 5 days for video). Shown only on iOS 27; approved is not placed: assign the asset per language on the version's "header and
+  search results" tab. Rollout looked partial by country in Oct 2026. While a PPO test runs, assets cannot be placed on the version,
+  and sending an approved asset to PPO re-triggers review. Localized text broke the layout in 3 of 7 languages for one dev.
+  Sources: threads 1x0y3ds, 1x9l7j6, 1wyxgx0 (see `practitioner-observations.md`).
 - **APPLE** Screenshot sizes: 6.1" class (1179x2556 / 1206x2622) required, 6.9" optional, 13" iPad (2064x2752 / 2048x2732) required
   if the app runs on iPad; alpha channel not allowed. Check the page before producing assets, specs change.
   <https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications>
@@ -148,10 +158,16 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
   <https://ads.apple.com/app-store/best-practices/keywords>, <https://ads.apple.com/app-store/best-practices/recommendations>.
   Official API: `query app search term popularity data` in the Apple Ads Platform API; the `asc optimize search plan` command
   joins it with metadata coverage (see `asc-aso-audit`). **Do not infer organic rank or difficulty from paid data.**
+  **OBS (several devs who queried the API, 2026):** popularity exists only for the top ~500 terms per genre per country (~7,500,
+  roughly popularity >=45); long-tail terms return a flat 5 = no data. A tool vendor reports a change in how 5s are averaged since
+  Sept 2025. The Search Terms report of a running campaign is the only place real queries appear (ASC shows none). New Apple Ads
+  accounts reported a ~$100 credit. Search Match on small budgets served ads on unrelated brand searches.
 - **Free pre-launch alternative:** `https://itunes.apple.com/search?term=<q>&country=<cc>&entity=software&limit=10` returns the top
   apps for a query with name, category, rating, rating count, screenshots count, languages. It is a different endpoint from the
   in-app search: use it for **competitor discovery**, never as a ranking claim. Subtitles are only on `apps.apple.com/<cc>/app/id<ID>`.
 - **Third-party** (Astro MCP, AppTweak, MobileAction, Appfigures): useful for popularity and rank tracking; say which tool and date.
+  Their popularity/difficulty numbers are modelled and disagree (AppFollow 37 vs Appfigures 5 for the same phrase in one report); rank
+  trackers may track iPhone, not iPad, results.
 - If none is available, say "no volume data" in the audit. Never fabricate volumes, difficulty or rank.
 
 ## 8. Other things to check at the start of every run

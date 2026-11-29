@@ -35,7 +35,24 @@ Filter by territory and device. API for exports: Analytics Reports API (via `asc
 | Monthly | Tags review (US), keyword refresh from Apple Ads popularity, competitor re-scan | updated audit |
 | Quarterly | Localization performance: which locales earn their upkeep | add/drop locale |
 
-Never conclude from <100 impressions or <10 downloads. Say "insufficient data".
+Never conclude from <100 impressions or <10 downloads. Say "insufficient data". In a PPO test these thresholds apply **per
+treatment**, not to the test total.
+
+## Reading pitfalls (OBS, field reports in `practitioner-observations.md` section 5)
+
+Check these before writing any diagnosis:
+
+1. **Traffic mix, not the page.** Apple's headline conversion divides by unique impressions across all sources, so a referrer or
+   social spike can multiply it with nothing changed, and an update's Browse impressions can halve it while Search conversion is flat.
+   Split by source type first, then territory, then device (Mac and iPhone rates can differ several-fold in a universal app).
+2. **Downloads / page views is not page conversion**: many users tap Get on the search card without opening the page.
+3. **App Store Search includes Apple Ads installs.** While ads run, organic ASO cannot be judged from the Search total.
+4. **Exclude anomalies**: Institutional Purchase spikes (Apple School/Business Manager, thousands in a day), days Apple has not published
+   yet (not zeros), the launch spike of a new app (~first 2 weeks; it decays to a small baseline).
+5. **The Overview "+x%"** compares 90 days with the 90 before: quote daily or weekly figures instead.
+6. **Campaign links** need `pt` (provider token) and `ct`; build them with the App Analytics campaign link generator, else they may
+   not be attributed. Small campaigns fall under the privacy threshold on single days: read 2-week totals.
+7. **Rank vs conversion**: compare conversion at the same rank; a competitor's higher share of a keyword's downloads may only reflect position.
 
 ## Diagnosis table (REC: hypotheses to test, not facts)
 
@@ -52,6 +69,10 @@ Separate the two audits: **DISCOVERABILITY** (are we found for the right searche
 | Browse high, Search low | Not matching queries | keyword/intents mismatch | re-research intents |
 | Referrer traffic converts worse than search | Message mismatch | link target vs page | send campaign links to a CPP |
 | Rating < peers' median and few ratings | Trust | review themes; prompt timing | in-app review at success moments (<=3 prompts/365 d), reply to reviews |
+| Search impressions jump in one territory, almost no page views, then fade | Junk keyword match | brand-like or competitor terms in that locale's keyword field | remove the term; review does not reliably catch them |
+| Overall conversion fell right after an update or impression spike | Traffic mix | conversion per source type; Browse share | nothing, if Search conversion is flat |
+| Rank and downloads drop the day after a metadata release | Lost intent phrase | old vs new name/subtitle | restore the phrase in the next version |
+| New locale: impressions up, downloads flat | Browse tests / wrong wording | source type per territory; native search terms vs translated ones | re-research local wording or drop the locale at the quarterly review |
 
 Benchmarks: compare conversion to the **peer group percentile** shown in ASC, never to a generic "good conversion is X%".
 

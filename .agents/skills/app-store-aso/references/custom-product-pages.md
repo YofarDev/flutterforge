@@ -81,7 +81,9 @@ Sources: <https://developer.apple.com/app-store/product-page-optimization/>,
 3. Primary KPI: conversion rate from impressions (App Store Search source) for the tested localizations.
 4. Traffic: pick the largest share the owner accepts; low-traffic apps (a few hundred impressions/week) cannot reach 90% in 90 days
    for small lifts: then skip the test and ship the better-reasoned variant from competitor research instead.
-5. Do not stop at the first lead; read confidence, not just the delta. "Not enough data" is a result.
+5. Do not stop at the first lead; read confidence, not just the delta. "Not enough data" is a result. Field example: a "+189%"
+   screenshot lift came from ~140 impressions per treatment, where one download moves the lift by ~50 points (OBS, thread 1xjr70i).
+   OBS: while a test runs, new header/search-result assets cannot be placed on the version; plan asset changes around tests.
 6. Apply the winner, log hypothesis/variant/result in `docs/app-store/aso/` and LESSONS.md.
 
 Priority order: icon > first screenshot > screenshot sequence > preview (same logic as the Play skill). Keep the test running through
