@@ -17,17 +17,6 @@ Read first, every run:
 Hand-off: App Store Connect (account, app record, upload, TestFlight,
 metadata, submission) → `app-store-release`.
 
-## Model routing (orchestrator = main session)
-
-| Step | Who |
-| --- | --- |
-| 1 audit | script, main session reads the output |
-| 2 decisions | main session + user |
-| 3 fixes | one `sonnet` (or zcode) agent per app, brief lists exact fixes + "done" checks; tell it to read `~/.claude/skills/flutter-architecture/SKILL.md` for Dart changes |
-| 4 builds | main session, background Bash |
-| 5-6 smoke tests | main session (screenshots need judgment) |
-| review of Dart changes (login, consent, paywall) | `opus` reviewer, findings only |
-
 ## 1. Static audit (read-only)
 
 ```bash

@@ -158,7 +158,9 @@ barrels exposing data/presentation, feature dependency cycles, core importing
 features outside composition roots (any `lib/` folder outside `lib/features/`,
 e.g. `lib/shared/`, is core), feature files outside the barrel, module and
 `data/`/`domain/`/`presentation/`, modules imported outside `service_locator.dart`
-and `app_router.dart`, stored cubit fields (widgets and their `State` may
+and `app_router.dart`, `lib/app_state/` importing more than core and
+feature barrels or being imported outside presentation/app state/composition
+roots, stored cubit fields (widgets and their `State` may
 keep a cubit they receive), get_it use outside composition
 roots/modules, registrations outside `service_locator.dart` and modules. Naming, cubit sizing, listener nesting, rebuild scope and lifetimes
 are review guidance. Add a negative test with any new rule (reference.md →

@@ -30,16 +30,6 @@ in each step instead of guessing flags; `asc <cmd> --help` is the final word.
 - Never commit signing material, API keys or `GoogleService-Info.plist`
   changes for a temporary bundle id.
 
-## Model routing
-
-| Work | Who |
-| --- | --- |
-| asc commands, status polling, ID lookups | main session (cheap, short) or `haiku` |
-| metadata copy, release notes, localisation | `sonnet` with `asc-metadata-sync` / `asc-localize-metadata` + `play-store-aso` copy as source |
-| screenshots | `play-store-screenshots` skill (App Store sizes), `asc-screenshot-resize` to validate |
-| privacy label / age rating draft from code | `sonnet`, reviewed by main session |
-| rejection analysis | `opus` (main) |
-
 ## Phase 0 — account (once, owner)
 
 1. Enroll as individual at <https://developer.apple.com/programs/enroll/> (99 USD/yr, legal name = seller name, 2FA on). Wait for approval email.
