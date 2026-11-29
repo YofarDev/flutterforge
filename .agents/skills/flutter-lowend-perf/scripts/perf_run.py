@@ -177,6 +177,18 @@ def ios_installed(device: str, bundle: str) -> bool:
     return any(app.get("bundleIdentifier") == bundle for app in d.get("result", {}).get("apps", []))
 
 
+def ios_terminate(device: str, bundle: str) -> None:
+    apps = devicectl_json("device", "info", "apps", "--device", device, "--bundle-id", bundle)
+    urls = [app.get("url", "") for app in apps.get("result", {}).get("apps", [])]
+    if not urls or not urls[0]:
+        return
+    procs = devicectl_json("device", "info", "processes", "--device", device)
+    for proc in procs.get("result", {}).get("runningProcesses", []):
+        if proc.get("executable", "").startswith(urls[0].rstrip("/") + "/"):
+            sh(["xcrun", "devicectl", "device", "process", "terminate", "--device", device,
+                "--pid", str(proc.get("processIdentifier"))], check=False)
+
+
 def ios_app_path(a) -> Path:
     config = f"Profile-{a.flavor}" if a.flavor else "Profile"
     return IOS_DD / f"Build/Products/{config}-iphoneos/Runner.app"
@@ -213,7 +225,7 @@ def ios_prepare(a, device: str, defines: list[str]) -> Path:
         with log.open("w") as f:
             rc = subprocess.run(xb, cwd="ios", stdout=f, stderr=subprocess.STDOUT).returncode
         if rc != 0:
-            errs = [l for l in log.read_text(errors="replace").splitlines() if "error:" in l]
+            errs = [l for l in log.read_text(errors="replace").splitlines() if "error:" in l or ": Error:" in l]
             sys.exit("xcodebuild FAILED (log " + str(log) + "):\n  " + "\n  ".join(errs[:8]) +
                      "\nSigning errors: pass --team <id> of a team with a development certificate on this Mac.")
 
@@ -250,6 +262,9 @@ def main() -> None:
     p.add_argument("--flavor", help="product flavor (Android flavor / iOS scheme with Profile-<flavor> config)")
     p.add_argument("--team", help="iOS: DEVELOPMENT_TEAM override for the perf build")
     p.add_argument("--keep-entitlements", action="store_true", help="iOS: keep CODE_SIGN_ENTITLEMENTS")
+    p.add_argument("--power", type=int, metavar="SECONDS",
+                   help="iOS: instead of driving, launch the take under Instruments' Power Profiler (+ os_log) "
+                        "for SECONDS (the take's length + ~15 s), then print power_report.py")
     p.add_argument("--tag", default="take")
     p.add_argument("--out", default="build/perf")
     p.add_argument("--no-build", action="store_true", help="reuse the last build (still id-checked)")
@@ -282,7 +297,24 @@ def main() -> None:
     is_installed = ios_installed if platform == "ios" else android_installed
     real_before = is_installed(device, a.real_package) if a.real_package else None
 
+    if a.power and platform != "ios":
+        sys.exit("--power is iOS only (xctrace); on Android use the frame report")
     binary = ios_prepare(a, device, defines) if platform == "ios" else android_prepare(a, device, defines)
+
+    if a.power:
+        trace = out / f"{a.tag}.trace"
+        shutil.rmtree(trace, ignore_errors=True)
+        ios_terminate(device, a.package)  # a leftover take would be foregrounded, not restarted
+        rec = ["xcrun", "xctrace", "record", "--template", "Power Profiler", "--instrument", "os_log",
+               "--device", device, "--time-limit", f"{a.power}s", "--output", str(trace),
+               "--launch", "--", a.package]
+        print("power:", " ".join(rec), flush=True)
+        r = sh(rec, check=False)
+        ios_restore_config(a)
+        if not trace.exists():
+            sys.exit(f"xctrace produced no trace:\n{(r.stdout + r.stderr)[-1500:]}")
+        rc = subprocess.run([sys.executable, str(HERE / "power_report.py"), str(trace)]).returncode
+        sys.exit(rc)
 
     # 5. drive
     resp = Path("build/integration_response_data.json")

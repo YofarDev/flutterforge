@@ -116,11 +116,25 @@ def traces(runs: list[tuple[str, dict]]) -> None:
                 print(f"  saveLayer {sl['n'] / frames:.1f}/frame ({sl['ms']:.0f} ms total)")
             w = [e for e in top if is_widget(e)]
             if w:
-                print("  widgets built (count ~ frames = rebuilds every frame):")
+                print("  widgets built / render objects painted (Render*) (count ~ frames = every frame):")
                 for e in w[:12]:
                     print(f"    {e['n']:6}  {e['ms']:7.1f} ms  {e['name']}")
             else:
-                print("  no widget builds in the window: nothing rebuilds per frame")
+                print("  no widget builds or paints in the window: nothing rebuilds or repaints per frame")
+            cpu = t.get("cpu") or {}
+            if cpu.get("error"):
+                print(f"  CPU samples: unavailable ({cpu['error'][:120]})")
+            elif cpu.get("samples"):
+                n_s = cpu["samples"]
+                print(f"  Dart CPU samples: {n_s} (every {cpu.get('periodUs')} us). Innermost app/package frame:")
+                for e in cpu.get("app", [])[:10]:
+                    print(f"    {100 * e['n'] / n_s:5.1f}%  {e['name']}")
+                if cpu.get("callbacks"):
+                    print("  frame callbacks (tickers) by samples:")
+                    for e in cpu["callbacks"][:6]:
+                        print(f"    {100 * e['n'] / n_s:5.1f}%  {e['name'][:150]}")
+                print("  innermost frame overall: " + ", ".join(
+                    f"{e['name']} {100 * e['n'] / n_s:.0f}%" for e in cpu.get("self", [])[:5]))
 
 
 def find_blocks(d, key: str, path: str = "") -> list[tuple[str, dict]]:

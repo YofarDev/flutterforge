@@ -93,3 +93,74 @@ event per widget build, named by type). Per-name counts and totals:
   2–3 s, hint bubbles 4 s): 4 s for small effects, 5 s for a mascot.
 - `forceLite()` exists for perf runs (`PERF_LITE` in the case study) and a
   possible user setting ("Reduce animations").
+
+## Case study: unrot on an iPhone SE 3 (2026-11-28)
+
+Flutter 3.50, Impeller/Metal, rive 0.14, iPhone SE 3 (A15, 60 Hz, iOS 27),
+profile build `fr.yofardev.unrot.perf` signed with another team of the
+owner (the app's team had an unaccepted agreement). Take: hub → idle →
+neural tree → setup → a full 3-region run → results → idle.
+
+| Measure | iPhone SE 3 | Poco X6 Pro (Android, same take) |
+|---|---|---|
+| UI build p50 whole take | 2.5 ms | combat ~6 ms |
+| raster p50 | 2.4 ms | ~7.4 ms on every screen |
+| jank (>16.7 ms) | 0.2% (first-entry spikes 20–40 ms) | — |
+
+No jank to fix. Energy was the finding (`--power`, CPU % of the app, all
+threads, 100 = one core):
+
+| Phase | High tier before | Low tier | High after `IdleRestZone` (20 s) |
+|---|---|---|---|
+| hub, first 13 s untouched | 46% | 38% → 4% after the 5 s rig settle | 46% |
+| hub, untouched > 25 s | 46% (forever) | 4% | **4.2%** |
+| combat (any phase) | 44–46% | 43–44% | unchanged |
+| results, untouched > 25 s | 40–44% | 6% | **3.7%** |
+
+Reading: on this phone anything at 60 Hz costs ~40% of a core whatever it
+is (a single mascot loop or the whole combat stage): frames, not effects,
+are the unit of cost. The idle hub at High ran a 30 Hz shader backdrop
+(`toImageSync` per step, 85 raster snapshots per 3 s), conduit pulses
+(`ValueListenableBuilder` every frame), a button glint and the mascot loop.
+Instruments' per-process "power impact" columns stayed ~0; thermal state
+stayed Nominal over ~4-minute takes.
+
+Disproved on the way: "a stuck ticker keeps the Low hub at 60 fps" — the
+trace window started at the mark and covered the 5 s rig settle; a mark
+after the settle showed 2 frames in 4 s.
+
+## Dart CPU samples (PERF_TRACE)
+
+The probe opens its own VM-service connection (`Service.getInfo()` →
+`vmServiceConnectUri`, before any network lockdown) and calls
+`getCpuSamples(isolate, t0, extent)` with timeline micros taken around each
+trace window. Works in profile (AOT) builds; sample period 1 ms.
+- `resolvedUrl` is a `file:` path in AOT; classify by the owner chain's
+  library URI (`package:app/...`, `package:rive_native/...`).
+- "innermost app/package frame": per sample, the first frame from the top
+  that is not `dart:`/Flutter framework/test packages.
+- "frame callbacks": the 1–3 frames called by
+  `SchedulerBinding._invokeFrameCallback` (tickers, Rive render boxes).
+- Native frames (`rive::…`, `<redacted>` engine symbols) appear as the
+  innermost frame: expected.
+
+## iPhone tooling notes
+
+- Build: `flutter build ios --profile --config-only --target=<take> <defines>`
+  then `xcodebuild -workspace Runner.xcworkspace -scheme Runner
+  -configuration Profile -destination generic/platform=iOS
+  -allowProvisioningUpdates PRODUCT_BUNDLE_IDENTIFIER=<id>.perf
+  [DEVELOPMENT_TEAM=…] [CODE_SIGN_ENTITLEMENTS=] build`.
+- `flutter drive --use-application-binary=<Runner.app>` works on a device
+  although the help says IPA; it reinstalls under the .app's own id.
+- `xcrun devicectl`: `list devices`, `device info lockState|processes|apps
+  --bundle-id`, `device install app`, `device process launch|terminate
+  --pid`, `device capture screenshot --destination`; add `--json-output`.
+- `xcrun xctrace record --template 'Power Profiler' --instrument os_log
+  --device <id> --time-limit Ns --launch -- <bundle id>`; tables:
+  `ProcessCPUUsage` (10 ms samples, pid in `process/pid`),
+  `ProcessSubsystemPowerImpact`, `os-log`, `device-thermal-state-intervals`.
+  Exports de-duplicate values with `id`/`ref` attributes.
+- A take launched without the driver runs by itself (the integration
+  binding does not wait for a driver); its report data goes nowhere, so the
+  power run gives CPU only: run a driven take of the same build for frames.
