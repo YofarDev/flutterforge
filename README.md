@@ -289,8 +289,9 @@ Generation contract:
 (the feature's registrations and routes) and inserts it at the `// fgen:` markers
 in `service_locator.dart`, `app_router.dart`, `route_constants.dart` and the DI
 smoke test, plus a flow test that drives the module's route over a fake data
-source. If a marker was removed, it prints the exact manual edit and exits
-non-zero. Then replace the placeholder data source with real I/O and run
+source. If a marker is missing, it refuses before writing anything and names
+the marker line to restore. Then replace the placeholder data source with
+real I/O and run
 `./scripts/fverify.sh --fix`.
 
 ---

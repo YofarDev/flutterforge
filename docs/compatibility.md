@@ -105,9 +105,11 @@ the current-stable lane), update this table, and let the smoke suite regenerate.
 
 ## CI
 
-> **Status:** the workflow below has been added and validated locally only
-> (fast suite + full smoke run on the local machine). It has **not yet run
-> remotely** on GitHub Actions; remote CI results are not yet evidence.
+> **Status:** running remotely on GitHub Actions. All four jobs (fast suite
+> and the three smoke lanes) passed on `main` on 2026-11-29
+> ([run 46260840439](https://github.com/YofarDev/flutterforge/actions/runs/46260840439)).
+> The latest run on `main` is the current evidence; this note only records
+> when remote CI first counted.
 
 `.github/workflows/template-verification.yml` runs on pull requests and on
 pushes to `main` (the repository's default branch):

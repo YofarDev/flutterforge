@@ -2426,6 +2426,24 @@ class TestFwire(unittest.TestCase):
             self.assertIn("registerShopItemFeature(getIt);", result.stderr)
             self.assertEqual(tree_snapshot(app), before)
 
+    def test_check_refuses_any_missing_marker_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fwire_") as raw:
+            app = self._app(Path(raw).resolve())
+            router = app / "lib/core/router/app_router.dart"
+            router.write_text(router.read_text().replace("  // fgen:routes\n", ""))
+            before = tree_snapshot(app)
+            result = self._run("check", app)
+            self.assertEqual(result.returncode, 3, msg=fmt(result))
+            self.assertIn("lib/core/router/app_router.dart: // fgen:routes", result.stderr)
+            self.assertNotIn("service_locator.dart", result.stderr)
+            self.assertEqual(tree_snapshot(app), before)
+
+    def test_check_passes_when_every_marker_is_present(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fwire_") as raw:
+            app = self._app(Path(raw).resolve())
+            result = self._run("check", app)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+
     def test_route_constant_collision_is_refused_by_check(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge_fwire_") as raw:
             app = self._app(Path(raw).resolve())

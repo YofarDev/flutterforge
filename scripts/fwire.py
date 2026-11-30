@@ -10,9 +10,12 @@ Usage:
   fwire.py check APP_ROOT SNAKE PASCAL CAMEL PROJECT   # before generation
   fwire.py apply APP_ROOT SNAKE PASCAL CAMEL PROJECT   # after publishing
 
-`check` exits 1 on a route-constant collision (nothing may be written).
+`check` runs before anything is written: it exits 1 on a route-constant
+collision and 3 when a marker is missing (naming the marker line to add), so
+fgen never publishes a half-wired feature.
 `apply` wires every file whose marker exists and prints the exact manual edit
-for any file without one; it exits 2 when something was left to do by hand.
+for any file without one (a marker removed after `check`); it exits 2 when
+something was left to do by hand.
 Prints the paths it changed (one per line, prefixed `wired:`) so the caller
 can format them.
 """
@@ -56,6 +59,24 @@ def plan(snake: str, pascal: str, camel: str, project: str) -> list[dict]:
     ]
 
 
+def read(path: Path) -> str:
+    # open(newline="") keeps CRLF intact on every Python (Path.read_text only
+    # takes newline= from 3.13, and `uv run --no-project` pins no version).
+    if not path.exists():
+        return ""
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def write(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+
+
+def marker_line(text: str, marker: str) -> str | None:
+    return next((ln.rstrip("\r") for ln in text.split("\n") if ln.strip() == marker), None)
+
+
 def add_imports(text: str, imports: list[str]) -> str:
     missing = [i for i in imports if i not in text]
     if not missing:
@@ -83,30 +104,34 @@ def main(argv: list[str]) -> int:
     steps = plan(snake, pascal, camel, project)
 
     constants = app / "lib/core/router/route_constants.dart"
-    if constants.exists() and re.search(
-        rf"\bstatic const String {re.escape(camel)}\b", constants.read_text(newline="")
-    ):
+    if re.search(rf"\bstatic const String {re.escape(camel)}\b", read(constants)):
         print(f"Route constant 'Routes.{camel}' already exists in {constants}.", file=sys.stderr)
         return 1
     if mode == "check":
+        absent = [s for s in steps if marker_line(read(app / s["path"]), s["marker"]) is None]
+        if absent:
+            print("Missing fgen markers (add each line where new entries belong, then re-run):",
+                  file=sys.stderr)
+            print("\n".join(f"  {s['path']}: {s['marker']}" for s in absent), file=sys.stderr)
+            return 3
         return 0
 
     manual: list[str] = []
     for step in steps:
         path = app / step["path"]
-        text = path.read_text(newline="") if path.exists() else ""
+        text = read(path)
         eol = "\r\n" if "\r\n" in text else "\n"
-        marker_line = next((ln.rstrip("\r") for ln in text.split("\n") if ln.strip() == step["marker"]), None)
-        if marker_line is None:
+        marker = marker_line(text, step["marker"])
+        if marker is None:
             manual.append(
                 f"  {step['path']}: no '{step['marker']}' marker. Add"
                 + "".join(f"\n      {i}" for i in step["imports"])
                 + f"\n      {step['line']}"
             )
             continue
-        indent = marker_line[: len(marker_line) - len(marker_line.lstrip())]
-        text = text.replace(marker_line, f"{indent}{step['line']}{eol}{marker_line}", 1)
-        path.write_text(add_imports(text, step["imports"]), newline="")
+        indent = marker[: len(marker) - len(marker.lstrip())]
+        text = text.replace(marker, f"{indent}{step['line']}{eol}{marker}", 1)
+        write(path, add_imports(text, step["imports"]))
         print(f"wired: {step['path']}")
     if manual:
         print("Wire these by hand (markers missing):", file=sys.stderr)

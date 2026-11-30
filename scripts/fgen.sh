@@ -290,8 +290,13 @@ for template in barrel.dart.tpl module.dart.tpl flow_test.dart.tpl domain_model.
 done
 [ -f "$SCRIPT_DIR/render_feature.py" ] || { err "Feature renderer missing."; exit 1; }
 [ -f "$SCRIPT_DIR/fwire.py" ] || { err "Feature wiring helper missing."; exit 1; }
-# Refuse a route-constant collision before anything is written.
-if ! uv run --no-project "$SCRIPT_DIR/fwire.py" check "$APP_ROOT" "$FEATURE_SNAKE" "$FEATURE_PASCAL" "$FEATURE_CAMEL" "$PROJECT_NAME"; then
+# Refuse a route-constant collision or a missing `// fgen:` marker before
+# anything is written, so a feature is never published half-wired.
+uv run --no-project "$SCRIPT_DIR/fwire.py" check "$APP_ROOT" "$FEATURE_SNAKE" "$FEATURE_PASCAL" "$FEATURE_CAMEL" "$PROJECT_NAME" && CHECK_STATUS=0 || CHECK_STATUS=$?
+if [ "$CHECK_STATUS" -eq 3 ]; then
+    err "Refusing to generate: restore the markers above, then re-run."
+    exit 1
+elif [ "$CHECK_STATUS" -ne 0 ]; then
     err "Refusing to generate: choose another feature name."
     exit 1
 fi
