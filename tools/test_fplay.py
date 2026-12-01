@@ -1,0 +1,375 @@
+"""Tests for scripts/fplay.py (no network: the Play client is faked).
+
+Run: uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' pytest -q tools/test_fplay.py
+"""
+
+import hashlib
+import importlib.util
+import json
+import threading
+from pathlib import Path
+
+import pytest
+import yaml
+from PIL import Image
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+_spec = importlib.util.spec_from_file_location("fplay", SCRIPTS / "fplay.py")
+fplay = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fplay)
+
+LISTING = """APP NAME (max 30)
+{title}
+
+SHORT DESCRIPTION (max 80)
+{short}
+
+FULL DESCRIPTION (max 4000)
+First line.
+
+FEATURES
+• one
+• two
+"""
+
+
+def mkimg(path, size=(1080, 1920), mode="RGB", color=(10, 20, 30), fmt="PNG"):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fill = color + (255,) if mode == "RGBA" else color
+    Image.new(mode, size, fill).save(path, fmt)
+    return path
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def make_app(tmp_path, locales=("en-GB", "de-DE"), shots=2, cfg_extra=None):
+    root = tmp_path / "app"
+    root.mkdir()
+    for i, loc in enumerate(locales):
+        (root / "store").mkdir(exist_ok=True)
+        (root / "store" / ("listing-%s.txt" % loc)).write_text(
+            LISTING.format(title="Title %s" % loc, short="Short %s" % loc), encoding="utf-8")
+        for n in range(shots):
+            mkimg(root / "assets" / loc / "phone" / ("%02d.png" % (n + 1)), color=(i, n, 1))
+        mkimg(root / "assets" / loc / "feature_graphic.png", size=(1024, 500), color=(i, 9, 9))
+    cfg = {"package": "com.example.app", "listing": "store/listing-{locale}.txt",
+           "images": "assets/{locale}"}
+    cfg.update(cfg_extra or {})
+    (root / "play_listing.yaml").write_text(yaml.safe_dump(cfg))
+    return root
+
+
+class FakePlay:
+    """In-memory Play edits API: live state + one pending edit."""
+
+    def __init__(self, listings=None, images=None):
+        self.live_listings = dict(listings or {})
+        self.live_images = dict(images or {})   # (loc, kind) -> [sha256]
+        self.calls = []
+        self.lock = threading.Lock()
+        self.edit = None
+        self.fail_commit = None
+        self.track_body = None
+
+    def _log(self, *call):
+        with self.lock:
+            self.calls.append(call)
+
+    def insert_edit(self):
+        self.edit = {"listings": {k: dict(v) for k, v in self.live_listings.items()},
+                     "images": {k: list(v) for k, v in self.live_images.items()}}
+        self._log("insert")
+        return "E1"
+
+    def delete_edit(self, edit):
+        self._log("delete")
+        self.edit = None
+
+    def listings(self, edit):
+        return list(self.edit["listings"].values())
+
+    def update_listing(self, edit, language, body):
+        self._log("listing", language)
+        self.edit["listings"][language] = dict(body)
+
+    def images(self, edit, language, kind):
+        return [{"sha256": s, "url": "u"} for s in self.edit["images"].get((language, kind), [])]
+
+    def delete_images(self, edit, language, kind):
+        self._log("deleteall", language, kind)
+        with self.lock:
+            self.edit["images"][(language, kind)] = []
+
+    def upload_image(self, edit, language, kind, path):
+        self._log("upload", language, kind, Path(path).name)
+        with self.lock:
+            self.edit["images"].setdefault((language, kind), []).append(sha(path))
+
+    def track(self, edit, track):
+        return json.loads(json.dumps(self.track_body))
+
+    def update_track(self, edit, track, body):
+        self._log("track", track)
+        self.edit["track"] = body
+
+    def validate(self, edit):
+        self._log("validate")
+
+    def commit(self, edit, not_sent_for_review=False):
+        if self.fail_commit:
+            raise self.fail_commit
+        self._log("commit", not_sent_for_review)
+        self.live_listings = self.edit["listings"]
+        self.live_images = self.edit["images"]
+        if "track" in self.edit:
+            self.track_body = self.edit["track"]
+        self.edit = None
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    play = FakePlay()
+    monkeypatch.setattr(fplay, "make_client_factory", lambda cfg, args: ((lambda: play), "sa@example"))
+    return play
+
+
+def run(root, capsys, *args):
+    code = fplay.main(["--root", str(root)] + list(args))
+    return code, capsys.readouterr().out.splitlines()
+
+
+def kinds(calls, name):
+    return [c for c in calls if c[0] == name]
+
+
+# --------------------------------------------------------------------------- parsing
+
+def test_parse_listing_sections_and_inner_headings():
+    text = LISTING.format(title="My App", short="Short one") + "\nTITLE\nstill description\n"
+    fields = fplay.parse_listing_text(text)
+    assert fields["title"] == "My App"
+    assert fields["shortDescription"] == "Short one"
+    assert fields["fullDescription"].startswith("First line.\n\nFEATURES\n• one")
+    assert fields["fullDescription"].endswith("TITLE\nstill description")
+    assert "video" not in fields
+
+
+def test_render_roundtrip():
+    listing = {"title": "A", "shortDescription": "B", "fullDescription": "C\n\nD", "video": "https://y/x"}
+    assert fplay.parse_listing_text(fplay.render_listing_text(listing)) == listing
+
+
+def test_listing_directory_layout(tmp_path):
+    d = tmp_path / "en-US"
+    d.mkdir()
+    (d / "title.txt").write_text("T\n")
+    (d / "full_description.txt").write_text("Full")
+    assert fplay.read_listing(d) == {"title": "T", "fullDescription": "Full"}
+
+
+def test_parse_notes():
+    text = "<en-GB>\n• one\n• two\n</en-GB>\n<fr-FR>\n• un\n</fr-FR>\n"
+    assert fplay.parse_notes(text) == [("en-GB", "• one\n• two"), ("fr-FR", "• un")]
+
+
+# --------------------------------------------------------------------------- config / check
+
+def test_config_discovers_locales(tmp_path):
+    root = make_app(tmp_path, locales=("en-GB", "zh-TW", "id"))
+    cfg = fplay.Cfg(root, root / "play_listing.yaml")
+    assert cfg.locales == ["en-GB", "id", "zh-TW"]
+
+
+def test_config_errors(tmp_path, capsys):
+    root = make_app(tmp_path)
+    (root / "play_listing.yaml").write_text(yaml.safe_dump(
+        {"package": "bad", "listing": "store/x.txt", "image_dirs": {"phone": "nope"}, "typo": 1}))
+    code, lines = run(root, capsys, "check")
+    assert code == 2
+    text = "\n".join(lines)
+    assert "unknown key: typo" in text and "package" in text and "{locale}" in text and "nope" in text
+
+
+def test_check_ok(tmp_path, capsys):
+    root = make_app(tmp_path)
+    code, lines = run(root, capsys, "check")
+    assert code == 0, lines
+    assert lines[-1].startswith("FPLAY check ok locales=2 images=6")
+
+
+def test_check_limits_and_images(tmp_path, capsys):
+    root = make_app(tmp_path, locales=("en-GB",))
+    (root / "store" / "listing-en-GB.txt").write_text(LISTING.format(title="x" * 31, short="s"))
+    mkimg(root / "assets/en-GB/phone/03.png", mode="RGBA")
+    mkimg(root / "assets/en-GB/phone/04.png", size=(1000, 2100))
+    mkimg(root / "assets/en-GB/feature_graphic.png", size=(1000, 500))
+    code, lines = run(root, capsys, "check")
+    text = "\n".join(lines)
+    assert code == 1
+    assert "title: 31/30" in text
+    assert "03.png: has an alpha channel" in text
+    assert "04.png: 1000x2100 longer side" in text
+    assert "feature graphic is 1000x500" in text
+
+
+def test_unknown_locale_is_usage_error(tmp_path, capsys):
+    root = make_app(tmp_path)
+    code, lines = run(root, capsys, "check", "--locales", "xx-YY")
+    assert code == 2 and "unknown locale" in lines[0]
+
+
+# --------------------------------------------------------------------------- diff / push
+
+def test_push_new_listings_then_nothing_to_push(tmp_path, capsys, fake):
+    root = make_app(tmp_path)
+    code, lines = run(root, capsys, "push", "--jobs", "3")
+    assert code == 0, lines
+    assert "NEW de-DE listing" in lines
+    assert lines[-1].startswith("FPLAY push ok changed=2 text=2 image_sets=4 committed=yes")
+    assert len(kinds(fake.calls, "upload")) == 6
+    assert fake.live_listings["de-DE"]["title"] == "Title de-DE"
+    # upload order follows file names
+    assert fake.live_images[("en-GB", "phoneScreenshots")] == [
+        sha(root / "assets/en-GB/phone/01.png"), sha(root / "assets/en-GB/phone/02.png")]
+
+    fake.calls.clear()
+    code, lines = run(root, capsys, "push")
+    assert code == 0
+    assert "nothing-to-push" in lines[-1]
+    assert not kinds(fake.calls, "upload") and not kinds(fake.calls, "commit")
+    assert kinds(fake.calls, "delete")  # the edit is discarded
+
+
+def test_push_only_changed_parts(tmp_path, capsys, fake):
+    root = make_app(tmp_path)
+    run(root, capsys, "push")
+    fake.calls.clear()
+    (root / "store" / "listing-de-DE.txt").write_text(LISTING.format(title="Neu", short="Short de-DE"))
+    mkimg(root / "assets/en-GB/phone/02.png", color=(200, 0, 0))
+    code, lines = run(root, capsys, "push")
+    assert code == 0, lines
+    assert "TEXT de-DE title" in lines
+    assert "IMAGES en-GB phone 2 (live 2)" in lines
+    assert kinds(fake.calls, "listing") == [("listing", "de-DE")]
+    assert kinds(fake.calls, "deleteall") == [("deleteall", "en-GB", "phoneScreenshots")]
+    assert len(kinds(fake.calls, "upload")) == 2
+
+
+def test_missing_section_keeps_live_value(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    fake.live_listings["en-GB"] = {"language": "en-GB", "title": "Live", "shortDescription": "Short en-GB",
+                                   "fullDescription": "x", "video": "https://youtu.be/v"}
+    (root / "store" / "listing-en-GB.txt").write_text("FULL DESCRIPTION\nNew body\n")
+    code, lines = run(root, capsys, "push", "--text-only")
+    assert code == 0, lines
+    assert fake.live_listings["en-GB"] == {"language": "en-GB", "title": "Live",
+                                           "shortDescription": "Short en-GB", "fullDescription": "New body",
+                                           "video": "https://youtu.be/v"}
+
+
+def test_diff_is_read_only_and_reports_live_only(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    fake.live_listings["fr-FR"] = {"language": "fr-FR", "title": "Fr"}
+    code, lines = run(root, capsys, "diff")
+    assert code == 0
+    assert "LIVE-ONLY fr-FR (left as it is)" in lines
+    assert not kinds(fake.calls, "upload") and not kinds(fake.calls, "commit")
+    assert (root / "build/play_listing/plan.json").is_file()
+
+
+def test_validate_only_discards_edit(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    code, lines = run(root, capsys, "push", "--validate-only")
+    assert code == 0
+    assert "committed=no(validate-only)" in lines[-1]
+    assert fake.live_listings == {}
+    assert kinds(fake.calls, "validate") and kinds(fake.calls, "delete")
+
+
+def test_new_locale_without_title_is_refused(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    (root / "store" / "listing-en-GB.txt").write_text("SHORT DESCRIPTION\nS\n\nFULL DESCRIPTION\nF\n")
+    code, lines = run(root, capsys, "push")
+    assert code == 1
+    assert any("not live yet and needs title" in l for l in lines)
+    assert not kinds(fake.calls, "listing")
+
+
+def test_commit_error_hint_and_edit_deleted(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    fake.fail_commit = fplay.ApiError(400, "Changes cannot be sent for review automatically. "
+                                           "Please set the query parameter changesNotSentForReview to true.")
+    code, lines = run(root, capsys, "push")
+    assert code == 1
+    assert any(l.startswith("ERR push api 400") and "--changes-not-sent-for-review" in l for l in lines)
+    assert kinds(fake.calls, "delete")
+
+
+def test_access_error_exit_3(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+
+    def denied():
+        raise fplay.ApiError(403, "The caller does not have permission")
+
+    fake.insert_edit = denied
+    code, lines = run(root, capsys, "diff")
+    assert code == 3
+    assert "sa@example" in lines[0] and "Manage store presence" in lines[0]
+
+
+def test_key_inside_repo_refused(tmp_path, capsys):
+    root = make_app(tmp_path, locales=("en-GB",))
+    key = root / "sa.json"
+    key.write_text(json.dumps({"type": "service_account"}))
+    code, lines = run(root, capsys, "diff", "--key", str(key))
+    assert code == 3 and "inside the app root" in lines[0]
+
+
+def test_missing_key_exit_3(tmp_path, capsys):
+    root = make_app(tmp_path, locales=("en-GB",))
+    code, lines = run(root, capsys, "diff", "--key", str(tmp_path / "nope.json"))
+    assert code == 3 and "no service-account key" in lines[0]
+
+
+# --------------------------------------------------------------------------- pull / notes
+
+def test_pull_writes_live_files(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    fake.live_listings["fr-FR"] = {"language": "fr-FR", "title": "Fr", "shortDescription": "S",
+                                   "fullDescription": "F"}
+    fake.live_images[("fr-FR", "phoneScreenshots")] = ["abc"]
+    code, lines = run(root, capsys, "pull")
+    assert code == 0, lines
+    live = root / "build/play_listing/live"
+    assert fplay.read_listing(live / "fr-FR.txt") == {"title": "Fr", "shortDescription": "S",
+                                                      "fullDescription": "F"}
+    assert json.loads((live / "images.json").read_text())["fr-FR"]["phone"] == [{"sha256": "abc", "url": "u"}]
+
+
+def test_notes_sets_release_notes(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    fake.track_body = {"track": "production", "releases": [
+        {"status": "completed", "versionCodes": ["19"]},
+        {"status": "inProgress", "versionCodes": ["20"]}]}
+    notes = tmp_path / "notes.txt"
+    notes.write_text("<en-GB>\n• New\n</en-GB>\n<fr-FR>\n• Nouveau\n</fr-FR>\n")
+    code, lines = run(root, capsys, "notes", str(notes))
+    assert code == 1 and "pick one release" in lines[0]
+    code, lines = run(root, capsys, "notes", str(notes), "--version-code", "20")
+    assert code == 0, lines
+    rel = fake.track_body["releases"][1]
+    assert rel["releaseNotes"] == [{"language": "en-GB", "text": "• New"},
+                                   {"language": "fr-FR", "text": "• Nouveau"}]
+    assert "releaseNotes" not in fake.track_body["releases"][0]
+
+
+def test_notes_length_limit(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    notes = tmp_path / "notes.txt"
+    notes.write_text("<en-GB>%s</en-GB>" % ("x" * 501))
+    code, lines = run(root, capsys, "notes", str(notes))
+    assert code == 1 and "501/500" in lines[0]
+    assert not fake.calls

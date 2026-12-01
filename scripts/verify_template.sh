@@ -108,6 +108,16 @@ else
   exit 1
 fi
 
+# -- 3c. Play listing API tool unit tests (scripts/fplay.py; fake client) ------
+step "Play listing tool unit tests (tools/test_fplay.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' \
+       pytest -q -p no:cacheprovider tools/test_fplay.py ); then
+  ok "fplay tests passed"
+else
+  fail "fplay tests failed."
+  exit 1
+fi
+
 # -- 4. Run the harness ---------------------------------------------------------
 if [ "$FULL" = true ]; then
   if [ -z "$ARTIFACTS_DIR" ]; then

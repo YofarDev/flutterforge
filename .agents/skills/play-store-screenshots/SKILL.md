@@ -167,8 +167,13 @@ font for that script, for the field's font role (`headline`, `body` or `kicker`)
    touched with `slides=`/`locales=`.
 6. **Show the owner** the contact sheets before anything goes to Play Console.
 7. **Export** (`export=true` writes into `export_dir`) and commit only when asked.
-8. **Upload** in Play Console per language (Store listing → language → Phone screenshots /
-   Feature graphic) only with explicit approval. Saving a draft is fine; sending for
+8. **Upload** with `<flutterforge>/scripts/fplay.sh` (Play Developer API; see the
+   `play-store-aso` skill §6a) only with explicit approval: `check`, `diff`, then
+   `push --images-only --changes-not-sent-for-review` uploads every language's phone /
+   tablet sets and feature graphic in one edit and skips identical sets. Its default
+   layout is `<images>/<locale>/{phone,tablet7,tablet10}/*.png` + `feature_graphic.png`
+   (upload order = file-name order). Chrome (Store listing → language → Phone screenshots /
+   Feature graphic) is the fallback when there is no API key. Saving a draft is fine; sending for
    review needs its own yes (see the `play-store-aso` skill §6–7). Translated listings
    without their own screenshots show the default language's.
 

@@ -1,6 +1,6 @@
 ---
 name: play-store-aso
-description: Audit and optimise a Google Play Store listing for one of the owner's apps. Research competitors and search intents, audit metadata and visual assets, identify ASO opportunities, rewrite title / short / full description, validate claims and character limits, then optionally update Play Console via Claude in Chrome. Use for "improve my Play Store listing", "ASO", "optimise store listing", "store description", "Play Store keywords", "update listing in Play Console".
+description: Audit and optimise a Google Play Store listing for one of the owner's apps. Research competitors and search intents, audit metadata and visual assets, identify ASO opportunities, rewrite title / short / full description, validate claims and character limits, then optionally push it (text, screenshots, feature graphic, release notes, every language in one edit) with the Play Developer API tool `fplay.sh`, Claude in Chrome only for what the API cannot do. Use for "improve my Play Store listing", "ASO", "optimise store listing", "store description", "Play Store keywords", "update listing in Play Console".
 ---
 
 # Play Store ASO
@@ -423,9 +423,71 @@ Show the user:
 
 Ask for approval before pushing changes to Play Console.
 
-## 6. Push copy to Play Console (Chrome, user's session)
+## 6. Push copy to Play Console
 
 Only proceed after the user approves the proposed copy.
+
+### 6a. Play Developer API (default): `fplay.sh`
+
+`<flutterforge>/scripts/fplay.sh` (run from the app root; not copied into apps) pushes the
+title, short and full description, video, screenshots and feature graphic for **every
+language in one edit**, skipping whatever is already identical live (images are compared
+by SHA-256). It replaces the per-language Chrome loop: minutes and no tokens instead of
+hours of clicking. Config: `play_listing.yaml` at the app root (format in the header of
+`scripts/fplay.py`), e.g.
+
+```yaml
+package: fr.yofardev.who_made_this_movie
+listing: docs/play-store/listing-{locale}-aso.txt   # sections APP NAME / SHORT DESCRIPTION / FULL DESCRIPTION
+images: docs/play-store/store-assets/{locale}        # phone/, tablet7/, tablet10/, feature_graphic.png
+```
+
+Steps:
+
+1. `fplay.sh check`: offline gate (limits, image count/format/alpha/size/dimensions). Fix
+   everything it reports.
+2. `fplay.sh diff`: read-only, prints `NEW`/`TEXT`/`IMAGES`/`LIVE-ONLY` lines and writes
+   `build/play_listing/plan.json`. Show the owner what will change.
+3. `fplay.sh push --changes-not-sent-for-review`: the equivalent of "Save as draft". The
+   changes land in Publishing overview, unsent. Needs only the copy approval above.
+   `--validate-only` uploads and validates, then discards everything.
+4. A plain `fplay.sh push` **sends the changes for review** when it commits: that is §7 and
+   needs its own explicit yes. If the API answers that `changesNotSentForReview` "must not
+   be set", the app sends changes for review automatically, so every commit is a
+   submission: ask before pushing.
+
+Useful options: `--locales a,b`, `--text-only`, `--images-only`, `--jobs N`.
+`fplay.sh pull` writes the live listing to `build/play_listing/live/<locale>.txt` (same
+section format) plus `images.json`: use it for the §2 audit instead of reading the Console.
+`fplay.sh notes docs/play-store/release-notes-<vc>.txt --track production --version-code <vc>`
+sets "What's new" from the Console's `<xx-YY>...</xx-YY>` blocks.
+
+Run `push` in the background (one upload per image; 24 languages × 19 images ≈ 5–10 min
+when everything changed). It prints one `UPLOADED <locale> <set> <n>` line per set and a
+final `FPLAY push ok|fail ...` line. On failure the edit is discarded: nothing goes live.
+
+Not in the API (Console/Chrome only): custom store listings, store listing experiments,
+default language, category/tags, contact details, app content forms, pricing.
+
+**One-time setup (the owner does it: it creates a credential).** Exit 3 with "no
+service-account key" means this is missing:
+
+1. Google Cloud Console (any project): enable the **Google Play Android Developer API**,
+   create a service account, create a JSON key. With gcloud:
+   `gcloud services enable androidpublisher.googleapis.com`,
+   `gcloud iam service-accounts create play-publisher`,
+   `gcloud iam service-accounts keys create ~/.config/flutterforge/play-service-account.json --iam-account play-publisher@<project>.iam.gserviceaccount.com`.
+2. Play Console → Users and permissions → Invite new users → the service account email →
+   App permissions: the app(s), with **Manage store presence** (add **Release to
+   production, exclude devices, and use Play App Signing** for `notes` on production).
+   Access can take a few minutes to apply.
+3. Keep the key at `~/.config/flutterforge/play-service-account.json` (or `$FPLAY_KEY`).
+   `fplay` refuses keys inside the repository. One key serves every app the account is
+   invited to.
+
+### 6b. Chrome fallback (user's session)
+
+Use Chrome only for what the API cannot do (list above) or when the owner has no key.
 
 ### Load Chrome tools
 
@@ -520,7 +582,9 @@ When Managed Publishing is disabled, approved changes can become public automati
 
 If the consequences are unclear, stop and explain them rather than assuming.
 
-After explicit approval:
+After explicit approval, with the API: `fplay.sh push` (no `--changes-not-sent-for-review`) commits and sends for review in one step. Changes already saved unsent by an earlier `push --changes-not-sent-for-review` are sent from Publishing overview (steps 4–9 below).
+
+In Chrome:
 
 1. On the edit page click **Next**.
 2. Review the resulting listing.
