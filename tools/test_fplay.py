@@ -373,3 +373,29 @@ def test_notes_length_limit(tmp_path, capsys, fake):
     code, lines = run(root, capsys, "notes", str(notes))
     assert code == 1 and "501/500" in lines[0]
     assert not fake.calls
+
+
+def test_draft_probe_refused_before_uploads(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    real_commit = fake.commit
+
+    def commit(edit, not_sent_for_review=False):
+        if not_sent_for_review:
+            raise fplay.ApiError(400, "Changes are sent for review automatically. The query parameter "
+                                      "changesNotSentForReview must not be set.")
+        real_commit(edit, not_sent_for_review)
+
+    fake.commit = commit
+    code, lines = run(root, capsys, "push", "--changes-not-sent-for-review")
+    assert code == 1
+    assert any("draft refused" in l for l in lines)
+    assert "stage=draft-probe" in lines[-1]
+    assert not kinds(fake.calls, "upload") and not kinds(fake.calls, "listing")
+
+
+def test_draft_probe_ok_then_push(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    code, lines = run(root, capsys, "push", "--changes-not-sent-for-review")
+    assert code == 0, lines
+    assert "review=not-sent" in lines[-1]
+    assert len(kinds(fake.calls, "commit")) == 2  # empty probe + real commit

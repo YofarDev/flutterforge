@@ -675,6 +675,24 @@ def cmd_diff(ctx):
     return ctx.out.summary(locales=len(locals_), changed=len(plan), text=texts, image_sets=imgs)
 
 
+def probe_draft_mode(client, out):
+    """Commit an empty edit with changesNotSentForReview before any upload: apps
+    that send changes for review automatically refuse it, and finding out at the
+    final commit wastes every upload. Returns False (with an ERR) when refused."""
+    edit = client.insert_edit()
+    try:
+        client.commit(edit, True)
+    except ApiError as exc:
+        with contextlib.suppress(Exception):
+            client.delete_edit(edit)
+        if "must not be set" in exc.message:
+            out.err("draft refused: this app sends changes for review automatically, so a push "
+                    "without --changes-not-sent-for-review submits for review (needs explicit approval)")
+            return False
+        raise
+    return True
+
+
 def cmd_push(ctx):
     out, args = ctx.out, ctx.args
     locals_ = _locals(ctx)
@@ -683,6 +701,8 @@ def cmd_push(ctx):
     if out.errors:
         return out.summary(stage="check")
     client = ctx.connect()
+    if args.changes_not_sent_for_review and not args.validate_only and not probe_draft_mode(client, out):
+        return out.summary(stage="draft-probe")
     with open_edit(client) as (edit, state):
         plan, texts, imgs = _diff(ctx, client, edit, locals_)
         _new_listing_problems(out, plan)
@@ -756,6 +776,8 @@ def cmd_notes(ctx):
     if out.errors:
         return out.summary(stage="check")
     client = ctx.connect()
+    if args.changes_not_sent_for_review and not args.validate_only and not probe_draft_mode(client, out):
+        return out.summary(stage="draft-probe")
     with open_edit(client) as (edit, state):
         track = client.track(edit, args.track)
         releases = track.get("releases", [])

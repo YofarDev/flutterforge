@@ -454,7 +454,11 @@ Steps:
 4. A plain `fplay.sh push` **sends the changes for review** when it commits: that is §7 and
    needs its own explicit yes. If the API answers that `changesNotSentForReview` "must not
    be set", the app sends changes for review automatically, so every commit is a
-   submission: ask before pushing.
+   submission: ask before pushing. `fplay` probes this before uploading (`stage=draft-probe`, ~3 s).
+   Managed publishing does NOT make the API accept drafts (verified on
+   who_made_this_movie, 2026-12-01). It holds approved changes until the owner clicks
+   Publish, so with it on, a plain `push` is a safe submission: ask once, then push. Check
+   Publishing overview first: a commit also submits changes already pending there.
 
 Useful options: `--locales a,b`, `--text-only`, `--images-only`, `--jobs N`.
 `fplay.sh pull` writes the live listing to `build/play_listing/live/<locale>.txt` (same
