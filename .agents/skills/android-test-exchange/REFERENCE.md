@@ -43,9 +43,11 @@ Wear OS / watch faces, iOS-only, "send me your email", sign-in walls (Nightflare
 - "Opens with a browser URL bar and 'Powered by Netlify': TWA is falling back to a Custom Tab, check assetlinks.json SHA-256."
 - "Swipe controls feel responsive, got 3 on first run, game over screen is clear."
 
-## Nova Launcher folders (to_folder)
+## Nova Launcher folders (to_folder / uninstall_folder / delete_folder)
 - Launcher is Nova (`com.teslacoilsw.launcher`). Drawer folders are managed in Nova Settings > App drawer > Drawer groups (`+` next to "Folders" = new folder; row ⋮ = Edit / Select apps / Delete).
 - New folders: "Keep apps in main app tab" left unchecked (apps show only inside the folder).
+- Reaching `Drawer groups` from Nova Settings > App drawer can take 2-3 scrolls (mid-page shows neither "Layout" nor "Advanced"); `nova_drawer_groups()` scrolls whenever `"App drawer"` is visible without `"Home screen"`.
 - The Select apps list hides apps already in another drawer folder, and leaving it with "Navigate up" saves the selection.
 - Swipes in that list must be slow (≥700 ms): a 300 ms swipe flings past rows. Rows at y > 2400 sit under the nav bar: nudge before tapping.
-- Label for a package = launchable-activity label from `aapt dump badging` on the pulled base.apk (SDK build-tools).
+- Label for a package = launchable-activity label from `aapt dump badging` on the pulled base.apk (SDK build-tools). `uninstall_folder` caches `pkg -> label` in `.label_cache.json` (in `~/.config/android-test-exchange`) and checks `tested.tsv` packages first so label resolution stays fast.
+- `delete_folder "<NAME>"` opens folder ⋮ > `Delete` and confirms the `DELETE` dialog.

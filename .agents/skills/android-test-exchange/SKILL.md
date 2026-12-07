@@ -85,9 +85,18 @@ Three phases. Batch size = target count + ~30% (some get skipped), e.g. target 1
 
 Every ~5 apps: check replies with `$P open https://www.reddit.com/notifications --pkg com.reddit.frontpage` then `$P texts`. If a dev says the screenshot/link is wrong, tell the user in your report (do not reply).
 
-## Clean up: uninstall apps after 14 days
+## Clean up: uninstall apps
 
-Only when the user asks. `$P uninstall_expired` is a dry run: it lists installed apps whose first `commented` log is 14+ days old, and the apps still kept with the date each one is free. Show the user that list, then run it again with `--apply` only after they say yes. `--skipped` also removes installed apps that were only ever skipped (no promise made); `--days N` changes the delay. It only touches packages in `tested.tsv`, never the user's own app.
+Only when the user asks. **Always run a dry run first, show the user the full list, and wait for their explicit yes before uninstalling anything.** Never uninstall `my_app.package` (the scripts protect it automatically).
+
+- **By 14-day expiry:** `$P uninstall_expired` (dry run). Lists installed apps whose first `commented` log is 14+ days old, plus the apps still kept with the date each one is free. Re-run with `--apply` only after the user confirms. `--skipped` also removes installed apps that were only ever skipped (no promise made); `--days N` changes the delay. Only touches packages in `tested.tsv`.
+- **By Nova folder:** `$P uninstall_folder "<NAME>"` (dry run, e.g. `$P uninstall_folder "21 Nov"`). Reads the apps inside that Nova drawer folder, maps launcher labels to installed packages, and cross-references `tested.tsv` to flag:
+  - apps still within their 14-day testing promise (with the exact free-from date — folders can hold apps from multiple sessions/dates!),
+  - skipped apps (no promise),
+  - non-test apps (`NOT in tested.tsv`).
+  Show the user that breakdown (especially any active 14-day promises or non-test apps) and ask how they want to proceed (uninstall all, uninstall only expired/skipped, or keep). Only after they confirm, run `$P uninstall_folder "<NAME>" --apply` (add `--delete-folder` to also remove the folder once empty).
+- **Delete an empty Nova folder:** `$P delete_folder "<NAME>"` (via Nova Settings > App drawer > Drawer groups > folder ⋮ > Delete). Ask or confirm if the user didn't already request removing the folder itself.
+- **After `--apply`:** report the uninstalled apps, any failures, and confirm 0 target packages remain installed.
 
 ## Open task: fix old links
 

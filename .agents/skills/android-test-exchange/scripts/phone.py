@@ -48,6 +48,10 @@ Usage: uv run python -I phone.py <command> [args]
   uninstall_expired [--days 14] [--skipped] [--apply]
                              list (dry run) / uninstall tested apps whose first `commented` log is
                              14+ days old; --skipped also removes installed apps that were only skipped
+  uninstall_folder <NAME> [--days 14] [--delete-folder] [--apply]
+                             list (dry run) / uninstall all installed apps in a Nova drawer folder,
+                             cross-referenced with tested.tsv (flags active 14-day promises & non-test apps)
+  delete_folder <NAME>       delete a Nova app-drawer folder via Nova Settings > Drawer groups
 
 Device pinning: one adb device is auto-picked on first use and cached in .device_serial
 (next to config.json). ANDROID_SERIAL env overrides; delete .device_serial to re-pin.
@@ -888,7 +892,7 @@ def session_folder() -> str:
 def nova_drawer_groups() -> list | None:
     """Open Nova Settings > App drawer > Drawer groups (folders list). Returns its nodes."""
     sh(f"am start -n {NOVA}/.preferences.SettingsActivity")
-    for _ in range(8):
+    for _ in range(12):
         hit, ns = wait_nodes(["Drawer groups", "App drawer", "Navigate up", "Back"], 5)
         labels = [n[0] for n in ns]
         if "Drawer groups" in labels and "Folders" in labels and "Tabs" in labels:
@@ -899,8 +903,8 @@ def nova_drawer_groups() -> list | None:
         if "Home screen" in labels and "App drawer" in labels:  # settings root
             tap_text("App drawer", exact=True, ns=ns)
             continue
-        if "Layout" in labels or "Advanced" in labels:  # App drawer settings, not scrolled yet
-            sh("input swipe 610 2000 610 700 300")
+        if "App drawer" in labels or "Layout" in labels or "Advanced" in labels:  # App drawer settings, scroll down
+            sh("input swipe 610 2100 610 700 400")
             time.sleep(0.8)
             continue
         sh("input keyevent KEYCODE_BACK")  # some other settings page: go up
@@ -916,6 +920,91 @@ def nova_folder_row(folder: str, rn: list[dict]):
     more = min((r for r in rn if r["label"] == "More options" and r["cy"] > title["cy"] - 80),
                key=lambda r: abs(r["cy"] - title["cy"]), default=None)
     return title, more
+
+
+def find_nova_folder(folder: str):
+    """Find `folder` row and its More options button on Drawer groups, scrolling if needed."""
+    for _ in range(5):
+        rn = raw_nodes()
+        title, more = nova_folder_row(folder, rn)
+        if title:
+            return title, more, rn
+        before = screen_hash()
+        sh("input swipe 610 2000 610 800 500")
+        if not wait_change(before, 2):
+            break
+    return None, None, raw_nodes()
+
+
+def nova_folder_apps(folder: str) -> list[str] | None:
+    """Return launcher labels of all apps checked in Nova drawer folder `folder`, or None if not found."""
+    if not nova_drawer_groups():
+        print("FAILED: could not reach Nova Settings > App drawer > Drawer groups (run `look`)")
+        return None
+    title, more, _ = find_nova_folder(folder)
+    if not title or not more:
+        sh("input keyevent KEYCODE_HOME")
+        print(f"folder '{folder}' not found")
+        return None
+    tap(more["cx"], more["cy"])
+    hit, ns = wait_nodes(["Select apps"], 5)
+    if not (hit and tap_text("Select apps", exact=True, ns=ns)):
+        sh("input keyevent KEYCODE_HOME")
+        print("FAILED: 'Select apps' not in the folder menu")
+        return None
+    wait_nodes(["Navigate up"], 5)
+    checked: list[str] = []
+    seen: set[str] = set()
+    is_box = lambda r: r.get("class") == "android.widget.CheckBox"
+    for _ in range(60):
+        rn = raw_nodes()
+        boxes = [b for b in rn if is_box(b)]
+        for r in rn:
+            if r.get("resource-id", "").endswith(":id/name") and r["label"]:
+                box = min(boxes, key=lambda b: abs(b["cy"] - r["cy"]), default=None)
+                if box and abs(box["cy"] - r["cy"]) < 80 and box.get("checked") == "true":
+                    if r["label"] not in seen:
+                        seen.add(r["label"])
+                        checked.append(r["label"])
+        before = screen_hash()
+        sh("input swipe 610 2200 610 900 900")
+        if not wait_change(before, 2):
+            break
+    sh("input keyevent KEYCODE_HOME")
+    return checked
+
+
+def cmd_delete_folder(folder: str) -> bool:
+    """Delete a Nova app-drawer folder via Nova Settings > App drawer > Drawer groups."""
+    if not nova_drawer_groups():
+        print("FAILED: could not reach Nova Settings > App drawer > Drawer groups (run `look`)")
+        return False
+    title, more, _ = find_nova_folder(folder)
+    if not title or not more:
+        sh("input keyevent KEYCODE_HOME")
+        print(f"folder '{folder}' not found")
+        return False
+    tap(more["cx"], more["cy"])
+    hit, ns = wait_nodes(["Delete", "Remove"], 5)
+    if not (hit and (tap_text("Delete", exact=True, ns=ns) or tap_text("Remove", exact=True, ns=ns))):
+        sh("input keyevent KEYCODE_HOME")
+        print("FAILED: 'Delete' not in the folder menu")
+        return False
+    time.sleep(1)
+    ns2 = nodes()
+    if find("Delete", exact=True, ns=ns2) and "Folders" not in [n[0] for n in ns2]:
+        tap_text("Delete", exact=True, ns=ns2)
+        time.sleep(1)
+    elif find("OK", exact=True, ns=ns2):
+        tap_text("OK", exact=True, ns=ns2)
+        time.sleep(1)
+    t_after, _ = nova_folder_row(folder, raw_nodes())
+    sh("input keyevent KEYCODE_HOME")
+    if t_after:
+        print(f"FAILED: folder '{folder}' still exists")
+        return False
+    print(f"deleted folder '{folder}'")
+    return True
 
 
 def pick_apps(labels: list[str], tick: bool = True) -> dict[str, str]:
@@ -975,12 +1064,15 @@ def cmd_to_folder(targets: list[str], folder: str, tick: bool = True) -> None:
     if not nova_drawer_groups():
         print("FAILED: could not reach Nova Settings > App drawer > Drawer groups (run `look`)")
         return
-    rn = raw_nodes()
-    title, more = nova_folder_row(folder, rn)
+    title, more, rn = find_nova_folder(folder)
     if not title:
         if not tick:
+            sh("input keyevent KEYCODE_HOME")
             print(f"folder '{folder}' does not exist: nothing to remove")
             return
+        if not any(r["label"] == "Folders" for r in rn):
+            nova_drawer_groups()
+            rn = raw_nodes()
         hdr = next((r for r in rn if r["label"] == "Folders"), None)
         if not hdr:
             print("FAILED: 'Folders' header not found on Drawer groups")
@@ -1026,9 +1118,11 @@ def cmd_to_folder(targets: list[str], folder: str, tick: bool = True) -> None:
     print(f"folder '{folder}' now: {summary or '?'}")
 
 
-def cmd_uninstall_expired(days: float, include_skipped: bool, apply: bool) -> None:
-    """Uninstall tested apps whose 14-day promise is over (first `commented` log >= `days` ago).
-    With include_skipped, also apps that were only ever skipped (no promise made). Dry run unless apply."""
+LABEL_CACHE = DATA_DIR / ".label_cache.json"
+
+
+def tested_history() -> tuple[dict[str, datetime], dict[str, str]]:
+    """Parse tested.tsv into (first_commented {pkg: dt}, skipped_only {pkg: note})."""
     first_commented: dict[str, datetime] = {}
     skipped_only: dict[str, str] = {}
     for line in (TESTED.read_text().splitlines() if TESTED.exists() else []):
@@ -1045,7 +1139,68 @@ def cmd_uninstall_expired(days: float, include_skipped: bool, apply: bool) -> No
             skipped_only.pop(pkg, None)
         elif note.startswith("skipped") and pkg not in first_commented:
             skipped_only[pkg] = note
-    installed = {l.split(":", 1)[1].strip() for l in sh("pm list packages -3").splitlines() if l.startswith("package:")}
+    return first_commented, skipped_only
+
+
+def installed_third_party() -> set[str]:
+    return {l.split(":", 1)[1].strip() for l in sh("pm list packages -3").splitlines() if l.startswith("package:")}
+
+
+def resolve_folder_labels(labels: list[str], installed: set[str],
+                          preferred_pkgs: set[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """Map Nova folder app labels to installed 3rd-party packages using aapt (with cache).
+    Scans `preferred_pkgs` (tested.tsv) before other installed packages so common runs stay fast."""
+    try:
+        cache: dict[str, str] = json.loads(LABEL_CACHE.read_text())
+    except Exception:
+        cache = {}
+    cache_dirty = False
+
+    def match_from(pkg_to_lab: dict[str, str]):
+        by_exact: dict[str, list[str]] = {}
+        by_lower: dict[str, list[str]] = {}
+        for p, lab in pkg_to_lab.items():
+            if p not in installed or not lab:
+                continue
+            by_exact.setdefault(lab, []).append(p)
+            by_lower.setdefault(lab.lower(), []).append(p)
+        matched: list[tuple[str, str]] = []
+        unmatched: list[str] = []
+        used: set[str] = set()
+        for lab in labels:
+            cands = [p for p in by_exact.get(lab, []) if p not in used] or \
+                    [p for p in by_lower.get(lab.lower(), []) if p not in used]
+            if not cands:
+                unmatched.append(lab)
+                continue
+            cands.sort(key=lambda p: (0 if p in preferred_pkgs else 1, p))
+            pick = cands[0]
+            used.add(pick)
+            matched.append((lab, pick))
+        return matched, unmatched
+
+    matched, unmatched = match_from(cache)
+    for pool in (sorted(preferred_pkgs & installed), sorted(installed - preferred_pkgs)):
+        if not unmatched:
+            break
+        for p in pool:
+            if p in cache:
+                continue
+            lab = app_label(p)
+            if lab:
+                cache[p] = lab
+                cache_dirty = True
+        matched, unmatched = match_from(cache)
+    if cache_dirty:
+        LABEL_CACHE.write_text(json.dumps({p: l for p, l in cache.items() if p in installed}, indent=2, ensure_ascii=False))
+    return matched, unmatched
+
+
+def cmd_uninstall_expired(days: float, include_skipped: bool, apply: bool) -> None:
+    """Uninstall tested apps whose 14-day promise is over (first `commented` log >= `days` ago).
+    With include_skipped, also apps that were only ever skipped (no promise made). Dry run unless apply."""
+    first_commented, skipped_only = tested_history()
+    installed = installed_third_party()
     if not installed:
         print("NO DEVICE (or no apps listed): connect the phone, check `adb devices`, then rerun.")
         return
@@ -1077,6 +1232,89 @@ def cmd_uninstall_expired(days: float, include_skipped: bool, apply: bool) -> No
         print("nothing to uninstall")
     elif not apply:
         print(f"\nDRY RUN: {len(due)} apps. Re-run with --apply to uninstall them.")
+
+
+def cmd_uninstall_folder(folder: str, days: float, delete_folder: bool, apply: bool) -> None:
+    """List (dry run) or uninstall all installed apps in Nova drawer folder `folder`.
+    Cross-references tested.tsv to flag active 14-day promises and non-test apps.
+    Never uninstalls the user's own app (`my_app.package`)."""
+    installed = installed_third_party()
+    if not installed:
+        print("NO DEVICE (or no apps listed): connect the phone, check `adb devices`, then rerun.")
+        return
+    labels = nova_folder_apps(folder)
+    if labels is None:
+        return
+    if not labels:
+        print(f"folder '{folder}' is empty")
+        if delete_folder:
+            if apply:
+                cmd_delete_folder(folder)
+            else:
+                print(f"DRY RUN: would delete empty folder '{folder}'. Re-run with --apply to delete it.")
+        return
+    first_commented, skipped_only = tested_history()
+    preferred = set(first_commented) | set(skipped_only)
+    matched, unmatched = resolve_folder_labels(labels, installed, preferred)
+    my_pkg = CONFIG["my_app"]["package"]
+    now = datetime.now()
+    targets: list[tuple[str, str, str, str]] = []  # (bucket, label, pkg, why)
+    skipped_own = False
+    for lab, pkg in matched:
+        if pkg == my_pkg:
+            skipped_own = True
+            print(f"PROTECTED      {lab} ({pkg})  user's own app — never uninstalled")
+            continue
+        if pkg in first_commented:
+            ts = first_commented[pkg]
+            age = (now - ts).total_seconds() / 86400
+            if age >= days:
+                targets.append(("expired", lab, pkg, f"commented {ts:%Y-%m-%d} ({age:.0f} days ago, expired)"))
+            else:
+                targets.append(("active", lab, pkg,
+                                f"commented {ts:%Y-%m-%d}, NOT expired — free from {ts + timedelta(days=days):%Y-%m-%d %H:%M}"))
+        elif pkg in skipped_only:
+            targets.append(("skipped", lab, pkg, f"{skipped_only[pkg][:60]} (no 14-day promise)"))
+        else:
+            targets.append(("untracked", lab, pkg, "NOT in tested.tsv (non-test app!)"))
+    order = {"expired": 0, "skipped": 1, "active": 2, "untracked": 3}
+    targets.sort(key=lambda t: (order[t[0]], t[1].lower()))
+    if not apply:
+        for _, lab, pkg, why in targets:
+            print(f"would remove   {lab} ({pkg})  {why}")
+        for lab in unmatched:
+            print(f"UNMATCHED      {lab}  (not matched to an installed 3rd-party package)")
+        active_n = sum(1 for t in targets if t[0] == "active")
+        untracked_n = sum(1 for t in targets if t[0] == "untracked")
+        notes = []
+        if active_n:
+            notes.append(f"{active_n} still within {days:g}-day promise")
+        if untracked_n:
+            notes.append(f"{untracked_n} NOT in tested.tsv")
+        if unmatched:
+            notes.append(f"{len(unmatched)} unmatched")
+        extra = f" ({', '.join(notes)})" if notes else ""
+        del_note = " + delete folder" if delete_folder else ""
+        print(f"\nDRY RUN: {len(targets)} apps in folder '{folder}'{extra}{del_note}. "
+              f"Re-run with --apply to uninstall them.")
+        return
+    ok, fail = 0, 0
+    for _, lab, pkg, why in targets:
+        res = sh(f"pm uninstall {pkg}").strip() or "?"
+        if res == "Success":
+            ok += 1
+        else:
+            fail += 1
+        print(f"{'uninstalled' if res == 'Success' else 'FAILED (' + res + ')':14} {lab} ({pkg})  {why}")
+    for lab in unmatched:
+        print(f"UNMATCHED      {lab}  (skipped)")
+    still = [pkg for _, _, pkg, _ in targets if pkg in installed_third_party()]
+    print(f"\nSummary: {ok} uninstalled, {fail} failed, {len(still)} still present")
+    if delete_folder:
+        if fail == 0 and not still and not unmatched and not skipped_own:
+            cmd_delete_folder(folder)
+        else:
+            print(f"kept folder '{folder}' (not empty or some apps were skipped/unmatched)")
 
 
 def cmd_log(pkg: str, post: str, note: str) -> None:
@@ -1167,6 +1405,11 @@ def main() -> None:
     elif c == "uninstall_expired":
         cmd_uninstall_expired(float(a[a.index("--days") + 1]) if "--days" in a else 14,
                               "--skipped" in a, "--apply" in a)
+    elif c == "uninstall_folder":
+        cmd_uninstall_folder(a[1], float(a[a.index("--days") + 1]) if "--days" in a else 14,
+                             "--delete-folder" in a, "--apply" in a)
+    elif c == "delete_folder":
+        cmd_delete_folder(a[1])
     elif c == "log":
         cmd_log(a[1], a[2], a[3] if len(a) > 3 else "")
     else:
