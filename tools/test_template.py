@@ -1589,6 +1589,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "fmap.sh",
         "ftest.sh",
         "fqueue.sh",
+        "fguard.sh",
         "sync_skills.sh",
         "fimp.py",
         "farb.py",
@@ -1794,6 +1795,111 @@ class TestFverifyGate(unittest.TestCase):
         result, calls = self._run([], flutter_fail=True)
         self.assertNotEqual(result.returncode, 0, msg=fmt(result))
         self.assertEqual([call[0] for call in calls], ["format", "analyze"])
+
+    def test_analysis_failure_explains_a_missing_generated_part(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fverify_") as raw:
+            root = Path(raw).resolve()
+            app = make_fake_app(root)
+            (app / "lib" / "odd.dart").write_text("part 'odd.freezed.dart';\n")
+            env, _ = fake_tool_env(root, flutter_fail=True)
+            result = subprocess.run(
+            [SYSTEM_BASH, str(REPO_ROOT / "scripts/fverify.sh")], cwd=app, env=env,
+            capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+        )
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("missing generated part: lib/odd.dart -> odd.freezed.dart", result.stdout)
+            self.assertIn("build.yaml", result.stdout)
+
+
+class TestCommitGuard(unittest.TestCase):
+    """fguard.sh: a pre-commit hook refuses app code without a green fverify."""
+
+    def setUp(self) -> None:
+        raw = tempfile.TemporaryDirectory(prefix="forge_guard_")
+        self.addCleanup(raw.cleanup)
+        self.root = Path(raw.name).resolve()
+        self.app = make_fake_app(self.root)
+        (self.app / "scripts").mkdir(exist_ok=True)
+        for name in ("fverify.sh", "ftest.sh", "fqueue.sh", "fguard.sh"):
+            shutil.copy2(REPO_ROOT / "scripts" / name, self.app / "scripts" / name)
+        (self.app / "lib" / "a.dart").write_text("// a\n")
+        (self.app / "lib" / "b.dart").write_text("// b\n")
+        (self.app / ".gitignore").write_text(".dart_tool/\n")
+        self.env, _ = fake_tool_env(self.root)
+        # Isolated from the developer's git config and from CI=true.
+        self.env.pop("CI", None)
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self._git("init", "-q")
+        self._git("config", "user.name", "t")
+        self._git("config", "user.email", "t@example.com")
+
+    def _git(self, *args: str, cwd: Path | None = None, ok: bool = True) -> subprocess.CompletedProcess:
+        result = subprocess.run(
+            ["git", *args], cwd=cwd or self.app, env=self.env,
+            capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+        )
+        self.assertEqual(result.returncode == 0, ok, msg=fmt(result))
+        return result
+
+    def _verify(self, *args: str) -> subprocess.CompletedProcess:
+        result = subprocess.run(
+            [SYSTEM_BASH, "scripts/fverify.sh", *args], cwd=self.app, env=self.env,
+            capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        return result
+
+    def test_code_needs_a_green_run_and_verified_work_can_be_split(self) -> None:
+        self._verify()
+        self._git("add", "lib/a.dart")
+        self._git("commit", "-qm", "first half")
+        self._git("add", "-A")
+        self._git("commit", "-qm", "second half")
+        (self.app / "lib" / "a.dart").write_text("// changed\n")
+        refused = self._git("commit", "-qam", "unverified", ok=False)
+        self.assertIn("fverify.sh --fix", refused.stderr)
+        self._verify("-r", "expanded")
+        self._git("commit", "-qam", "verified")
+        (self.app / "lib" / "a.dart").unlink()
+        self._git("commit", "-qam", "unverified deletion", ok=False)
+
+    def test_narrowed_run_is_not_recorded(self) -> None:
+        self._verify("--name", "one")
+        self._git("add", "-A")
+        self._git("commit", "-qm", "x", ok=False)
+
+    def test_docs_and_version_bumps_pass_without_a_run(self) -> None:
+        self._verify()
+        self._git("add", "-A")
+        self._git("commit", "-qm", "base")
+        (self.app / "lib" / "a.dart").write_text("// unrelated work in progress\n")
+        (self.app / "pubspec.yaml").write_text("name: x\nversion: 2.0.0\n")
+        (self.app / "lib" / "README.md").write_text("doc\n")
+        self._git("add", "pubspec.yaml", "lib/README.md")
+        self._git("commit", "-qm", "bump")
+
+    def test_verified_code_can_be_committed_from_another_worktree(self) -> None:
+        self._verify()
+        self._git("add", "-A")
+        self._git("commit", "-qm", "base")
+        other = self.root / "other"
+        self._git("worktree", "add", "-q", str(other))
+        (other / "lib" / "a.dart").write_text("// from elsewhere\n")
+        self._git("commit", "-qam", "unverified", cwd=other, ok=False)
+        (self.app / "lib" / "a.dart").write_text("// from elsewhere\n")
+        self._verify()
+        self._git("commit", "-qam", "verified", cwd=other)
+
+    def test_existing_hook_is_kept_and_opt_out_works(self) -> None:
+        hook = self.app / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 0\n")
+        self.assertIn("manages its own git hooks", self._verify().stdout)
+        self.assertEqual(hook.read_text(), "#!/bin/sh\nexit 0\n")
+        hook.unlink()
+        self._git("config", "flutterforge.commitguard", "false")
+        self._verify()
+        self.assertFalse(hook.exists())
 
 
 class TestTestQueue(unittest.TestCase):

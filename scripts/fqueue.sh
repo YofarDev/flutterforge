@@ -130,7 +130,7 @@ fqueue_acquire() {
     fi
     if [ "$announced" = false ]; then
       holder="$( (sed -n '2p;3p' "$dir/$lane-slot-0/owner" 2>/dev/null || true) | tr '\n' ' ')"
-      echo "[queue] another $lane Flutter run is in progress${holder:+ ($holder)}; waiting for a free slot..."
+      echo "[queue] another $lane Flutter run is in progress${holder:+ ($holder)}; waiting for a free slot. This is normal: do not kill or retry this command."
       announced=true
     elif [ $((waited % 60)) -eq 0 ]; then
       echo "[queue] still waiting (${waited}s)..."

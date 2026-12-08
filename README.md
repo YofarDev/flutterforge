@@ -127,6 +127,7 @@ script also require `uv`.
 | ---------------------------------------------- | ----------------------------------------------------- |
 | `./scripts/fverify.sh [--fix]` | Check formatting, analyze, and run tests before finishing an app change. Non-mutating by default; `--fix` first runs `dart fix --apply` and `dart format` on the Dart source dirs (never `build/`). Resolve dependencies and regenerate code when needed. Waits for the machine-wide test queue (below). |
 | `./scripts/ftest.sh [paths] [--slowest[=N]]` | `flutter test` through a machine-wide queue (`scripts/fqueue.sh`, lock in `~/.cache/flutterforge/`; heavy lane for full runs, light lane for path-scoped runs), niced, each compile error printed once. Full runs compile test files into a few parallel shards (one compile and one isolate per shard instead of per file) and skip an architecture gate whose inputs are unchanged since its last green run. `--slowest[=N]` prints the slowest files/tests. |
+| `./scripts/fguard.sh` | Commit guard, run for you: the first `fverify.sh` run installs a git pre-commit hook that refuses app code without a green full `fverify.sh`. It compares fingerprints and runs no tests. Opt out: `git commit --no-verify`, or `git config flutterforge.commitguard false`. |
 | `./scripts/fgen.sh "feature_name" [--with-service] [--with-dto]` | Generate new feature boilerplate (lean Clean Architecture by default; `--with-service` adds a placeholder domain service, `--with-dto` adds a transport DTO). Refuses to overwrite an existing feature. |
 | `./scripts/fmap.sh` | Print a one-line-per-feature project map (routes, wiring, layers, barrel dependencies) to orient an agent cheaply. |
 | `./scripts/fanal.sh [project_path]`          | Write or overwrite `flutter_analysis.md` with heuristic audit leads for source review. Defaults to the current project. |
@@ -137,6 +138,14 @@ script also require `uv`.
 | `./scripts/fl10n.sh`                         | Find hardcoded user-facing strings needing l10n      |
 | `./scripts/farb.sh check [arb-dir] [--lang xx] [--glossary path]` | Blocking ARB translation gate (keys, placeholders, ICU syntax, CLDR plural categories, glossary terms, script, length); read-only, one line per failure. Run by `fverify.sh` when uv is installed. |
 | `./scripts/sync_skills.sh [--check] [--user]` | Check drift without writing (`--check`), or copy every canonical skill file into matching existing optional targets (a target symlinked into another checkout's canonical `.agents/skills/` is never written). `--user` additionally targets user-level copies when requested; missing directories are skipped and extras retained. |
+
+Two store tools stay in this repository; run them from an app root by their
+path in the template checkout:
+
+| Script | Purpose | Effects and constraints |
+| --- | --- | --- |
+| `<flutterforge>/scripts/fshots.sh <cmd>` (run from an app root; not copied into apps) | App Store / Play screenshots for an app with a `store_shots.yaml` and a kit-based integration-test harness: `refresh`, or `capture`, `render`, `copy-parents`, `qa`, `diff`, `sheet`, `copy-check`, `kit`, `status`. | `capture` boots one ASC simulator at a time and refuses if any simulator is booted; `render`/`copy-parents` write `assets/appstore/<version>/` (gitignored); the rest are read-only apart from `build/store_shots/`. One `FSHOTS <cmd> ok\|fail` summary line, non-zero exit on problems. See the `play-store-screenshots` skill. |
+| `<flutterforge>/scripts/fplay.sh <cmd>` (run from an app root; not copied into apps) | Update the Google Play listing through the Play Developer API instead of Play Console: `check` (offline), `diff` (read-only), `push` (text, screenshots, feature graphic, all languages in one edit), `pull` (live listing to files), `notes` (release notes). Config `play_listing.yaml`. | `push` and `notes` commit an edit: with `--changes-not-sent-for-review` it is a draft, without it the changes are sent for review (needs explicit approval). Needs a service-account key outside the repo (`~/.config/flutterforge/play-service-account.json`). One `FPLAY <cmd> ok\|fail` line; exit 3 = credentials/access. See the `play-store-aso` skill §6a. |
 
 The generator also copies `./remove_counter.sh` to the app root. It deletes
 the untouched Counter demo and updates its wiring/tests; use it only for a

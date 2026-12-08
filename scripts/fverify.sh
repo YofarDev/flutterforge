@@ -24,6 +24,10 @@
 # Tests use `--reporter failures-only` (passing tests print nothing) unless a
 # reporter is passed explicitly, e.g. `fverify.sh --reporter expanded`.
 #
+# Commit guard: a green full run is recorded (scripts/fguard.sh) and a git
+# pre-commit hook, installed on the first run outside CI, refuses app code that
+# has not passed. Runs narrowed by extra test arguments are not recorded.
+#
 # Codegen prerequisites: `flutter pub get`, `flutter gen-l10n` and
 # `dart run build_runner build --delete-conflicting-outputs` must already have
 # been run, or analysis will fail on missing generated parts.
@@ -65,9 +69,20 @@ fail()  { echo -e "${RED}[fail ]${RESET} $*"; }
 # array (an empty array expansion is an unbound-variable error there).
 FIX=false
 HAS_REPORTER=false
+FULL_RUN=true # false once an argument could narrow the test run
+SKIP_VALUE=false
 remaining=$#
 while [ "$remaining" -gt 0 ]; do
   arg="$1"; shift
+  if [ "$SKIP_VALUE" = true ]; then
+    SKIP_VALUE=false
+  else
+    case "$arg" in
+      -r|--reporter) SKIP_VALUE=true ;;
+      --fix|--reporter=*|--coverage) ;;
+      *) FULL_RUN=false ;;
+    esac
+  fi
   case "$arg" in
     --fix) FIX=true ;;
     -r|--reporter|--reporter=*) HAS_REPORTER=true; set -- "$@" "$arg" ;;
@@ -137,6 +152,14 @@ if [ "$FIX" = true ]; then
   fi
 fi
 
+# -- Commit guard: fingerprint the code now, so an edit made while the gate runs
+# is not recorded as verified.
+GUARD_FINGERPRINT=""
+if [ "${CI:-}" != "true" ] && [ -f "$SCRIPT_DIR/fguard.sh" ]; then
+  bash "$SCRIPT_DIR/fguard.sh" install || true
+  [ "$FULL_RUN" = false ] || GUARD_FINGERPRINT="$(bash "$SCRIPT_DIR/fguard.sh" fingerprint || true)"
+fi
+
 # -- 1. Format check (non-mutating) ---------------------------------------------
 FORMAT_OK=true
 step "dart format check"
@@ -168,11 +191,28 @@ if [ -f "$SCRIPT_DIR/farb.sh" ] && { [ -f l10n.yaml ] || [ -f lib/l10n/app_en.ar
   fi
 fi
 
+# The analyzer only says "Target of URI doesn't exist" for a missing generated
+# part; name the cause.
+explain_missing_parts() {
+  local file part missing=false
+  while IFS= read -r file; do
+    for part in $(sed -nE "s/^part ['\"]([^'\"]+\.(freezed|g)\.dart)['\"];.*/\1/p" "$file"); do
+      [ -f "$(dirname "$file")/$part" ] && continue
+      fail "missing generated part: $file -> $part"
+      missing=true
+    done
+  done < <(grep -rlE "^part .*\.(freezed|g)\.dart" lib --include='*.dart' 2>/dev/null)
+  [ "$missing" = true ] || return 0
+  fail "Run 'dart run build_runner build --delete-conflicting-outputs'. Still missing? build.yaml generates only for its"
+  fail "generate_for folders (default: @freezed in models/ or bloc/, JSON in models/): move the class there."
+}
+
 # -- 2. Static analysis ---------------------------------------------------------
 step "flutter analyze"
 if fqueue_nice flutter analyze --no-pub; then
   ok "analyze clean"
 else
+  explain_missing_parts
   fail "flutter analyze reported issues — fix them before finishing."
   exit 1
 fi
@@ -199,6 +239,9 @@ if [ "$FORMAT_OK" = false ]; then
   echo ""
   fail "analyze ✓   test ✓   but formatting is NOT compliant (${ELAPSED}s) — see the format step above."
   exit 1
+fi
+if [ -n "$GUARD_FINGERPRINT" ]; then
+  bash "$SCRIPT_DIR/fguard.sh" record "$GUARD_FINGERPRINT" || true
 fi
 echo ""
 echo -e "${BOLD}-- verify -----------------------------------------------------------${RESET}"

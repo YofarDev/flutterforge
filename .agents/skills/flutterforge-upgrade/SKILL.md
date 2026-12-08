@@ -161,6 +161,11 @@ apply what fits, smallest change first, re-running `fverify` after each:
   run `dart fix --apply`, `flutter analyze` and `flutter test` through
   `fqueue_nice`. Point app docs at `./scripts/ftest.sh` instead of bare
   `flutter test`.
+- **Commit guard** (`scripts/fguard.sh`): the first `fverify.sh` run installs a
+  pre-commit hook that refuses app code without a green `fverify`. If the app
+  kept its own `fverify.sh`, port the `fguard.sh` `install`, `fingerprint` and
+  `record` calls. If it already has a pre-commit hook, offer to add
+  `bash scripts/fguard.sh check` to it.
 - **One-command gate**: use `./scripts/fverify.sh --fix` instead of separate
   `dart fix` / `dart format` / `fverify` calls in any app docs or CI notes.
 

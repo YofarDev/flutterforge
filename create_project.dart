@@ -144,7 +144,7 @@ const List<String> requiredTemplatePaths = <String>[
 ///
 /// Categories (see README.md "Shipped tooling"):
 /// - standard app tools: `fverify`, `ftest` (with the machine-wide queue
-///   helper `fqueue`, sourced by both), `fgen`, `fstr`, `fl10n`, `farb`;
+///   helper `fqueue`, sourced by both, and the commit guard `fguard`), `fgen`, `fstr`, `fl10n`, `farb`;
 /// - included advisory/optional tools: `fanal`, repaired `fimp`, advisory
 ///   `fdead`, `fcheck`, explicit `sync_skills`.
 ///
@@ -158,6 +158,7 @@ const List<String> shippedScripts = <String>[
   'scripts/fverify.sh',
   'scripts/ftest.sh',
   'scripts/fqueue.sh',
+  'scripts/fguard.sh',
   'scripts/fgen.sh',
   'scripts/fstr.sh',
   'scripts/fl10n.sh',
