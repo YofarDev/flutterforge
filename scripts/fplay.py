@@ -9,11 +9,16 @@ Every subcommand prints problem lines (`ERR <cmd> ...`; `WARN <cmd> ...` with
 Exit codes: 0 ok, 1 problems, 2 usage/config, 3 credentials/access.
 
 Commands:
-  check   offline: text limits, image count/format/size/dimensions (no API call)
+  check   offline: text limits, metadata-policy lint, image count/format/size/
+          dimensions, screenshot eligibility (no API call)
   diff    read-only: local listing vs the live one, per language and image set
-  push    check + diff, then upload what differs and commit the edit
+  push    check + diff, then upload what differs and commit the edit as a draft
   pull    write the live listing to <work_dir>/live/<locale>.txt (+ images.json)
   notes   set release notes (<xx-YY>...</xx-YY> blocks) on a track's release
+
+push and notes save a draft (changes not sent for review) unless --submit is
+given. An app that sends every change for review refuses drafts: they fail
+before uploading anything, and only --submit (a review submission) goes through.
 
 Config: play_listing.yaml at the app root (override with --config).
 
@@ -53,6 +58,7 @@ import os
 import re
 import sys
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -95,7 +101,24 @@ LABEL = {"phoneScreenshots": "phone", "sevenInchScreenshots": "tablet7",
          "featureGraphic": "feature", "icon": "icon"}
 IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 MAX_SCREENSHOTS = 8
+MAX_SIDE_RATIO = 2.3   # phone/tablet screenshots: long side <= 2.3 x short side
+ELIGIBLE_MIN = 1080    # recommendation eligibility: 9:16 or 16:9, short side >= 1080
+ELIGIBLE_APPS, ELIGIBLE_GAMES = 4, 3
 MB = 1024 * 1024
+
+# Metadata policy lint (title and short description). Emoji, symbols and repeated
+# punctuation are language-agnostic; the word lists cover English and French only.
+ALLOWED_SYMBOLS = set("\u00a9\u00ae\u2122\u00b0")   # (c) (R) TM, degree sign (n\u00b0)
+EMOTICON_RE = re.compile(r"(?<!\w)[:;=]-?[()DPp\]\[|](?!\w)|\^_\^|T_T|>_<|\bo_O\b|\bO_o\b")
+REPEATED_RE = re.compile(r"([^\w\s])\1+|[!?]{2,}|\u2026")
+CAPS_RE = re.compile(r"\b[^\W\d_]{4,}\b")
+PROMO_RE = re.compile(
+    r"(?<![\w#])(#\s?1\b|best|top|new|free|sale|discount|popular|million downloads|app of the year"
+    r"|editor'?s choice|meilleure?s?|nouveau|nouvelle|gratuite?s?|promo|soldes|r\u00e9duction"
+    r"|populaire|n\u00b0\s?1)(?!\w)", re.IGNORECASE)
+CTA_RE = re.compile(
+    r"\b(download|install|play|try|get it|t\u00e9l\u00e9charge[rz]?|installe[rz]?|essaye[rz]?|joue[rz]?)"
+    r"\s+(now|today|maintenant|d\u00e8s maintenant|vite)\b", re.IGNORECASE)
 LOCALE_RE = r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*"
 CONFIG_KEYS = {"package", "listing", "images", "image_dirs", "feature_graphic", "icon",
                "locales", "key", "work_dir"}
@@ -366,11 +389,61 @@ def check_image(kind, path):
         return problems
     if min(w, h) < 320 or max(w, h) > 3840:
         problems.append("%dx%d outside 320..3840 px" % (w, h))
-    if max(w, h) > 2 * min(w, h):
-        problems.append("%dx%d longer side more than twice the shorter" % (w, h))
+    if max(w, h) > MAX_SIDE_RATIO * min(w, h):
+        problems.append("%dx%d longer side more than %.1f times the shorter" % (w, h, MAX_SIDE_RATIO))
     if size > 8 * MB:
         problems.append("%.1f MB (max 8 MB)" % (size / MB))
     return problems
+
+
+def _symbols(text):
+    """Emoji and pictographic symbols (Unicode category So), minus (c) (R) TM."""
+    return sorted({c for c in text if unicodedata.category(c) == "So" and c not in ALLOWED_SYMBOLS})
+
+
+def lint_metadata(field, value):
+    """Metadata-policy problems as (level, text); level 'err' or 'warn'.
+
+    Title: emoji, emoticons and repeated special characters are policy violations
+    (err); ALL CAPS and ranking/price/promo wording need a human look (warn: a brand
+    may be all caps). Short description: the same items plus calls to action, all
+    warnings (Google lists them as strongly recommended)."""
+    if field not in ("title", "shortDescription") or not value:
+        return []
+    hard = "err" if field == "title" else "warn"
+    found = []
+    syms = _symbols(value)
+    if syms:
+        found.append((hard, "emoji/symbols %s" % " ".join(syms)))
+    emo = EMOTICON_RE.search(value)
+    if emo:
+        found.append((hard, "emoticon %r" % emo.group(0)))
+    rep_ = REPEATED_RE.search(value)
+    if rep_:
+        found.append((hard, "repeated special characters %r" % rep_.group(0)))
+    caps = [w for w in CAPS_RE.findall(value) if w.isupper()]
+    if caps:
+        found.append(("warn", "ALL CAPS %s (only if it is the brand name)" % ",".join(caps)))
+    promo = sorted({m.group(0).lower() for m in PROMO_RE.finditer(value)})
+    if promo:
+        found.append(("warn", "ranking/price/promo wording %s" % ",".join(promo)))
+    if field == "shortDescription":
+        cta = CTA_RE.search(value)
+        if cta:
+            found.append(("warn", "call to action %r" % cta.group(0)))
+        if "\n" in value:
+            found.append(("warn", "line break"))
+    return found
+
+
+def eligible_screenshot(path):
+    """True when a phone screenshot counts toward recommendation eligibility."""
+    try:
+        with Image.open(path) as img:
+            w, h = img.size
+    except Exception:  # noqa: BLE001 - check_image reports unreadable files
+        return False
+    return min(w, h) >= ELIGIBLE_MIN and (w * 16 == h * 9 or w * 9 == h * 16)
 
 
 def check_local(local, out):
@@ -391,6 +464,8 @@ def check_local(local, out):
                 out.err("%s %s: empty" % (loc, field))
             elif len(value) > limit:
                 out.err("%s %s: %d/%d characters" % (loc, field, len(value), limit))
+            for level, problem in lint_metadata(field, value):
+                (out.err if level == "err" else out.warn)("%s %s: %s" % (loc, field, problem))
         video = local.text.get("video")
         if video and not re.match(r"^https?://", video):
             out.err("%s video: not a URL: %s" % (loc, video))
@@ -399,6 +474,12 @@ def check_local(local, out):
             out.err("%s %s: %d screenshots (max %d)" % (loc, LABEL[kind], len(files), MAX_SCREENSHOTS))
         if kind == "phoneScreenshots" and len(files) < 2:
             out.warn("%s phone: %d screenshot (Play needs 2 to publish)" % (loc, len(files)))
+        if kind == "phoneScreenshots" and files:
+            good = sum(1 for f in files if eligible_screenshot(f))
+            if good < ELIGIBLE_APPS:
+                out.warn("%s phone: %d of %d screenshots are 9:16 or 16:9 at %d px or more "
+                         "(recommendation formats need %d for apps, %d for games)"
+                         % (loc, good, len(files), ELIGIBLE_MIN, ELIGIBLE_APPS, ELIGIBLE_GAMES))
         for f in files:
             for pr in check_image(kind, f):
                 out.err("%s %s %s: %s" % (loc, LABEL[kind], f.name, pr))
@@ -537,10 +618,11 @@ def api_hint(exc, ctx):
                 "Manage store presence; and enable the Google Play Android Developer API "
                 "in the key's Cloud project)" % (msg, ctx.email, ctx.cfg.package))
     if "changesNotSentForReview" in msg and "must not be set" in msg:
-        return msg + (" (this app sends changes for review automatically: a push without "
-                      "--changes-not-sent-for-review sends them for review)")
+        return msg + (" (this app sends every change for review: only --submit goes through, "
+                      "and it needs the owner's approval of the submission)")
     if "changesNotSentForReview" in msg:
-        return msg + " (rerun with --changes-not-sent-for-review, then send for review in Play Console)"
+        return msg + (" (rerun without --submit to save a draft, then send it from Play Console > "
+                      "Publishing overview)")
     if exc.status == 404:
         return "%s (is %s the right package, and is the app created in Play Console?)" % (msg, ctx.cfg.package)
     return msg
@@ -686,8 +768,8 @@ def probe_draft_mode(client, out):
         with contextlib.suppress(Exception):
             client.delete_edit(edit)
         if "must not be set" in exc.message:
-            out.err("draft refused: this app sends changes for review automatically, so a push "
-                    "without --changes-not-sent-for-review submits for review (needs explicit approval)")
+            out.err("draft refused: this app sends every change for review, so nothing was uploaded. "
+                    "Rerun with --submit only after the owner approves submitting for review")
             return False
         raise
     return True
@@ -701,7 +783,7 @@ def cmd_push(ctx):
     if out.errors:
         return out.summary(stage="check")
     client = ctx.connect()
-    if args.changes_not_sent_for_review and not args.validate_only and not probe_draft_mode(client, out):
+    if not args.submit and not args.validate_only and not probe_draft_mode(client, out):
         return out.summary(stage="draft-probe")
     with open_edit(client) as (edit, state):
         plan, texts, imgs = _diff(ctx, client, edit, locals_)
@@ -726,10 +808,10 @@ def cmd_push(ctx):
         client.validate(edit)
         if args.validate_only:
             return out.summary(changed=len(plan), text=texts, image_sets=imgs, committed="no(validate-only)")
-        client.commit(edit, args.changes_not_sent_for_review)
+        client.commit(edit, not args.submit)
         state["open"] = False
     return out.summary(changed=len(plan), text=texts, image_sets=imgs, committed="yes",
-                       review="not-sent" if args.changes_not_sent_for_review else "sent")
+                       review="sent" if args.submit else "not-sent")
 
 
 def cmd_pull(ctx):
@@ -776,7 +858,7 @@ def cmd_notes(ctx):
     if out.errors:
         return out.summary(stage="check")
     client = ctx.connect()
-    if args.changes_not_sent_for_review and not args.validate_only and not probe_draft_mode(client, out):
+    if not args.submit and not args.validate_only and not probe_draft_mode(client, out):
         return out.summary(stage="draft-probe")
     with open_edit(client) as (edit, state):
         track = client.track(edit, args.track)
@@ -795,13 +877,21 @@ def cmd_notes(ctx):
         client.validate(edit)
         if args.validate_only:
             return out.summary(track=args.track, languages=len(notes), committed="no(validate-only)")
-        client.commit(edit, args.changes_not_sent_for_review)
+        client.commit(edit, not args.submit)
         state["open"] = False
     return out.summary(track=args.track, versions=",".join(target[0].get("versionCodes") or []),
-                       languages=len(notes), committed="yes")
+                       languages=len(notes), committed="yes", review="sent" if args.submit else "not-sent")
 
 
 COMMANDS = {"check": cmd_check, "diff": cmd_diff, "push": cmd_push, "pull": cmd_pull, "notes": cmd_notes}
+
+
+def _review_options(sp):
+    sp.add_argument("--submit", action="store_true",
+                    help="send the changes for review when committing (default: save a draft)")
+    # Former opt-in for drafts; drafts are now the default. Kept so old commands still work.
+    sp.add_argument("--changes-not-sent-for-review", dest="draft", action="store_true",
+                    help=argparse.SUPPRESS)
 
 
 def build_parser():
@@ -823,7 +913,7 @@ def build_parser():
         if name == "push":
             sp.add_argument("--validate-only", action="store_true",
                             help="upload and validate, then discard the edit")
-            sp.add_argument("--changes-not-sent-for-review", action="store_true")
+            _review_options(sp)
     sp = sub.add_parser("pull", parents=[common])
     sp.add_argument("--out", help="destination dir (default <work_dir>/live)")
     sp = sub.add_parser("notes", parents=[common])
@@ -831,7 +921,7 @@ def build_parser():
     sp.add_argument("--track", default="production")
     sp.add_argument("--version-code", type=int)
     sp.add_argument("--validate-only", action="store_true")
-    sp.add_argument("--changes-not-sent-for-review", action="store_true")
+    _review_options(sp)
     return p
 
 
@@ -849,6 +939,9 @@ def main(argv=None):
     out = Out(args.cmd, args.verbose)
     if getattr(args, "text_only", False) and getattr(args, "images_only", False):
         out.err("--text-only and --images-only exclude each other")
+        return out.summary(code=2)
+    if getattr(args, "submit", False) and getattr(args, "draft", False):
+        out.err("--submit and --changes-not-sent-for-review exclude each other")
         return out.summary(code=2)
     root = Path(args.root or os.getcwd()).resolve()
     try:

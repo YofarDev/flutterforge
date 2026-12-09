@@ -50,7 +50,7 @@ Rules: one variable per page vs the default (the screenshot order or the promo l
 for the default in-app flow (App Review 2.3); localized pages need localized screenshots; tag every shared link with the page ID
 so Analytics attributes it.
 
-**Process**: (1) audit proposes the matrix (2) owner approves scope (3) assets via `play-store-screenshots` + `asc-screenshot-resize`
+**Process**: (1) audit proposes the matrix (2) owner approves scope (3) assets via `store-screenshots` + `asc-screenshot-resize`
 (4) create in ASC (or API; `asc` has `product-pages`-style commands: check `asc --help`; UNVERIFIED which exist in the installed version)
 (5) submit for review only with explicit approval (6) read Analytics after >=2 weeks and >=5 downloads per page (7) record in LESSONS.md.
 

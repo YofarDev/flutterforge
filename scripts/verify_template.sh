@@ -118,6 +118,16 @@ else
   exit 1
 fi
 
+# -- 3d. App Store search script unit tests (app-store-aso skill; no network) ---
+step "App Store search script unit tests (tools/test_itunes_search.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \
+       pytest -q -p no:cacheprovider tools/test_itunes_search.py ); then
+  ok "itunes_search tests passed"
+else
+  fail "itunes_search tests failed."
+  exit 1
+fi
+
 # -- 4. Run the harness ---------------------------------------------------------
 if [ "$FULL" = true ]; then
   if [ -z "$ARTIFACTS_DIR" ]; then

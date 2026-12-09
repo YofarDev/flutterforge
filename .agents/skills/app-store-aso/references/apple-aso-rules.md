@@ -106,7 +106,7 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
 - **APPLE** Screenshot sizes: 6.1" class (1179x2556 / 1206x2622) required, 6.9" optional, 13" iPad (2064x2752 / 2048x2732) required
   if the app runs on iPad; alpha channel not allowed. Check the page before producing assets, specs change.
   <https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications>
-  (the repo's `asc-screenshot-resize` skill is the executor; owner's generator: `play-store-screenshots`).
+  (the repo's `asc-screenshot-resize` skill is the executor; owner's generator: `store-screenshots`).
 
 ## 5. Screenshot captions, tags, cross-localization (the contested items)
 
@@ -165,6 +165,9 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
 - **Free pre-launch alternative:** `https://itunes.apple.com/search?term=<q>&country=<cc>&entity=software&limit=10` returns the top
   apps for a query with name, category, rating, rating count, screenshots count, languages. It is a different endpoint from the
   in-app search: use it for **competitor discovery**, never as a ranking claim. Subtitles are only on `apps.apple.com/<cc>/app/id<ID>`.
+  **APPLE** It is limited to "approximately 20 calls per minute (subject to change)", and its `lang` parameter only knows `en_us`
+  and `ja_jp`: the storefront comes from `country`. <https://performance-partners.apple.com/search-api>. `scripts/itunes_search.py`
+  spaces calls (3.2 s), caches per day and writes the long-tail screen.
 - **Third-party** (Astro MCP, AppTweak, MobileAction, Appfigures): useful for popularity and rank tracking; say which tool and date.
   Their popularity/difficulty numbers are modelled and disagree (AppFollow 37 vs Appfigures 5 for the same phrase in one report); rank
   trackers may track iPhone, not iPad, results.

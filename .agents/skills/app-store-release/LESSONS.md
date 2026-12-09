@@ -1,6 +1,6 @@
 # app-store-release lessons
 
-Screenshot-harness lessons up to 2026-11-28 are folded into `play-store-screenshots/SKILL.md` § Harness lessons; add new screenshot lessons there.
+Screenshot-harness lessons up to 2026-11-28 are folded into `store-screenshots/references/harness-lessons.md`; add new screenshot lessons there.
 
 One dated line per lesson: symptom → cause → fix. Newest last. Read before every run.
 

@@ -1,6 +1,6 @@
 # Target languages (all owner apps, current and future)
 
-Policy revised 2026-11-29. Shared by `app-store-aso`, `play-store-aso`, `play-store-screenshots`, `app-store-release`,
+Policy revised 2026-11-29. Shared by `app-store-aso`, `play-store-aso`, `store-screenshots`, `app-store-release`,
 `ios-readiness`. Markers: **V** = seen on the cited page on 2026-11-29; **U** = UNVERIFIED (search snippet, secondary
 source or inference); **EST** = our own estimate from the owner's apps.
 
@@ -165,7 +165,9 @@ Rules:
 - One app language feeds its listing locale plus its regional variants. Never list a language the UI lacks: users install
   for it, then churn. Apple's product page also lists the binary's languages; that it reads them from the binary's
   `.lproj` folders is U.
-- On the App Store, a variant's keyword field must hold *different* words from its parent's to add reach.
+- On the App Store, a variant's keyword field holds *different* words from its parent's to add reach only where that
+  storefront also offers the parent. A variant that is the main localization of its language in a storefront (en-GB in the
+  UK, fr-CA in Canada) needs the core set (lesson from la_cabine, 2026-11-30).
 - Adding a locale needs a new app version (`apple-aso-rules.md` §5).
 
 | App language | App Store locales | Play codes |
@@ -340,7 +342,7 @@ locale, A/B it with Apple Product Page Optimization against real captures.
 5. RTL (ar, he): layout mirrors, directional icons flip, no hard-coded left/right.
 6. Layout: long languages (de, fi, ru, el, hu) fit; the layout matrix covers every locale.
 7. Store: listing locale(s) per §4; `app-store-release/scripts/validate_metadata.py` passes; keywords differ from the
-   parent locale's.
+   parent locale's where the storefront also offers the parent (otherwise the core set, §4 rules).
 8. Screenshots: per §7 tier; captions in `assets/appstore/promo/copy/<locale>.json` (and the Play equivalent).
 
 ## 9. Current coverage (2026-11-29)

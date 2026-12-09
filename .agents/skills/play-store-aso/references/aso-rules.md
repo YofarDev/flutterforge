@@ -38,8 +38,8 @@ Priorities:
 - Prioritise clarity, uniqueness and relevance.
 - Consider brand-first, brand-plus-descriptor and descriptive alternatives.
 - Never force keywords or fill the character limit unnecessarily.
-- Avoid misleading claims, promotional language and ranking claims.
-- Avoid unnecessary emojis, special characters and repeated punctuation.
+- Policy: no emoji, emoticons or repeated special characters; no ALL CAPS unless it is the brand name; no text suggesting store performance, ranking, price, promotions or Google Play programs ("#1", "Best", "Free", "New", "Editor's choice"). `fplay.sh check` reports emoji, emoticons and repeated characters as errors, the rest as warnings.
+- Avoid misleading claims and promotional language.
 
 ### Short description
 
@@ -48,7 +48,9 @@ Priorities:
 - Make the differentiation immediately apparent.
 - Avoid duplicating the full description or other promotional assets.
 - Do not insert unnecessary keywords for search ranking: Google explicitly states these do not improve ranking.
-- Avoid promotional claims and calls to action.
+- No ranking, award, testimonial, price or promotional wording ("Best", "#1", "Top", "New", "Discount", "Sale", "Million Downloads").
+- No calls to action ("download now", "install now", "play now", "try now").
+- No emoji, emoticons, symbols (★), line breaks, repeated punctuation or capitals for emphasis; ©, ® and ™ are allowed.
 - Keep within 80 characters.
 
 ### Full description
@@ -60,7 +62,9 @@ Priorities:
 - Incorporate relevant search terminology naturally.
 - Never follow a fixed keyword repetition quota.
 - Avoid keyword lists, repetitive synonyms and unrelated references.
-- Do not include fabricated content counts, features or endorsements.
+- Do not include fabricated content counts, features or endorsements, nor unattributed or anonymous user testimonials (a policy violation).
+- No data comparisons with other apps or brands, and no word blocks or vertical/horizontal word lists (listed policy violations).
+- Length is not a goal: the metadata policy says excessive length, detail or repetition can itself be a violation.
 - Only reference third-party brands, people and IP when genuinely relevant and appropriately authorised.
 - Keep the description accurate as the product evolves.
 
@@ -128,27 +132,29 @@ Visuals are part of both discovery and conversion.
 
 ### Screenshots
 
-Phone requirements:
-- 2–8 screenshots.
+Phone requirements (upload):
+- 2–8 screenshots, PNG or JPEG, no alpha, up to 8 MB each.
 - 320–3,840 px per side.
-- Portrait 9:16 or landscape 16:9.
+- The long side at most 2.3 times the short side (so 20:9 captures such as 1080 × 2400 upload).
 
-For recommendation-surface eligibility:
-- Apps: at least 4 screenshots at 1080 px resolution.
-- Games: at least 3 screenshots at 1080 px resolution.
+For recommendation formats that use screenshots (Google calls these requirements for eligibility):
+- Apps: at least 4 screenshots, 9:16 (min 1080 × 1920) or 16:9 (min 1920 × 1080).
+- Games: at least 3 screenshots, all 9:16 (min 1080 × 1920) or all 16:9 (min 1920 × 1080), showing gameplay.
+- A 20:9 capture uploads but does not count. `fplay.sh check -v` warns when fewer than 4 qualify.
 
 Optimisation:
 - Lead with the strongest representation of the core experience.
 - Prioritise actual app/game UI in the first three screenshots.
 - Communicate a coherent visual narrative.
 - Demonstrate real features and functionality.
-- Use promotional text only when it adds meaningful context.
-- Keep text minimal and legible.
+- Add taglines (overlay text) only when they convey key characteristics; keep them under 20 % of the image, with no ranking, award, testimonial, price or promotional wording and no calls to action.
+- Keep text minimal and legible; avoid time-sensitive copy.
+- Google recommends avoiding device imagery (it dates quickly), Google Play or other store badges, and third-party trademarks without permission.
 - Never use captions as a keyword-indexing strategy.
 - Localise embedded text for target markets.
 - Avoid unsupported claims and misleading representations.
 
-Check alt text for uploaded graphic assets (140 characters or fewer).
+Add alt text to the feature graphic and every screenshot (140 characters or fewer, no "image of"). The Play Developer API does not set it: Console only.
 
 ### Preview video
 
@@ -210,6 +216,8 @@ Current stability bad-behaviour thresholds:
 - Excessive partial wake locks: 5%.
 
 These are warning thresholds, not performance targets. Aim lower and investigate individual device problems.
+
+Exceeding a bad-behaviour threshold can reduce the app's visibility on Google Play and show users a warning on the store listing: check Vitals during the audit, not only after launch.
 
 Check Google's latest Android Vitals documentation before applying fixed thresholds.
 

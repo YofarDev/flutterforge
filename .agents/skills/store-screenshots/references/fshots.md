@@ -1,0 +1,112 @@
+# `fshots.sh` reference (scripted pipeline)
+
+Loaded on demand from `SKILL.md`. `fshots` lives in FlutterForge and is not copied into
+apps: run `<flutterforge>/scripts/fshots.sh <cmd>` from the app root (`--root DIR` from
+elsewhere, `--config FILE` for another config, `-h` for flags). Each command prints only
+`ERR`/`WARN` lines (`WARN` lines with `-v`; otherwise they are counted) and one final
+`FSHOTS <cmd> ok|fail k=v…` line. Exit codes: 0 ok, 1 problems, 2 config, 3 simulator busy.
+
+## Config: `store_shots.yaml` at the app root
+
+The full, commented reference is the docstring at the top of `scripts/fshots.py`. It holds
+the version, harness, extra dart-defines, shot ids and devices (each with its size, output
+folder, promo json, and `simulator`/`udid` or `target`). Locales map each store locale to
+the app's language code and a tier (see `app-store-aso`'s
+`references/target-languages.md`, "Screenshot tiers"):
+
+- **R:** real captures in that language.
+- **C:** translated captions over the fallback locale's captures.
+- **P:** a copy of the parent locale's set (`parent:`), e.g. en-GB from en-US.
+
+Examples: comic_bubble (two devices, 9 R + 6 P), la_cabine (iPhone, 16 R + 6 P),
+who_made_this_movie and unrot (iPhone, R + C).
+
+### Caption gate for a Play-only promo
+
+`copy-check` reads only `version`, `devices[*].promo`, `locales` and `copy`. The schema
+still asks for `shots` and an `app` code per R/C locale; their values are unused here.
+Keep this next to the Play promo, e.g. `docs/play-store/store_shots.yaml`:
+
+```yaml
+version: play
+shots: [unused]
+devices:
+  phone: {size: [1080, 1920], folder: phone, promo: docs/play-store/promo/promo.json}
+locales:              # every locale of the promo
+  en-GB: {app: en, tier: R}
+  fr-FR: {app: fr, tier: R}
+copy: {sources: [en-GB, fr-FR]}
+```
+
+Run `fshots.sh --config docs/play-store/store_shots.yaml copy-check` (device paths are
+relative to the app root).
+
+## Commands
+
+- `capture`: runs the harness per locale and device, one simulator at a time. It is
+  resumable: a `.done` marker is written per locale and device; `--fresh` ignores them and
+  `--shots a,b` redoes single shots. A watchdog kills a silent run, and the remaining
+  locales are retried once. A simulator that does not boot within 5 minutes is restarted
+  once, then reported. Logs: `build/store_shots/logs/<device>/<code>.log`.
+  - Busy rule: `fshots` always shuts down the simulators it booted, so any booted
+    simulator means another run (another session) or a leftover. `capture` exits 3 rather
+    than share or shut it down. `--shutdown-others` shuts every booted simulator down;
+    see SKILL.md, "Devices", before passing it.
+  - A device with `target: macos` (no `udid`) runs the harness on the desktop with an
+    emulated phone surface; no simulator is touched.
+- `render`: stages the captures and runs the generator for R and C locales. It ignores
+  only the Play-only "aspect ratio above 2:1" error, then installs
+  `assets/appstore/<version>/<locale>/<folder>/NN-<slide>.png`.
+- `copy-parents`: fills the P locales.
+- `qa`: size, alpha, blank frames, shot count, missing locales, the status-bar band.
+- `accept` / `diff` / `sheet`: perceptual diff against the accepted baseline
+  (`assets/appstore/<version>/accepted.json`, falling back to the newest other version).
+  `sheet` makes a small JPEG of the changed shots only (`build/store_shots/sheet.jpg`).
+  `accept` records whatever is rendered now: it checks nothing.
+- `copy-check`: the caption gate (SKILL.md, "Caption translation").
+- `kit`: copies `kit/store_kit.dart` to `integration_test/support/store_kit.dart`;
+  `kit --check` reports drift.
+- `status`: what is captured, rendered and accepted.
+- `refresh`: capture → render → copy-parents → qa → diff → sheet. Locales with a `.done`
+  marker are not recaptured, so a plain `refresh` re-renders existing captures (new
+  captions, new theme) and touches no simulator when everything is captured. Use
+  `refresh --fresh` after a UI change or for a new app version.
+
+## Harness kit (`kit/store_kit.dart`, see `kit/README.md`)
+
+The generic driver an app's harness builds on:
+- retried steps (`attempt`), and finders scoped to the open sheet or dialog (`inTop`,
+  `inSheet`);
+- waits for loading indicators (indeterminate ones only: a progress bar with a value is
+  part of the screen) and image decode, then captures from the render-view layer;
+- `storeLocale(code)` for app codes: never `Locale('zh_Hant')`;
+- a clean-screen check (no dialog, sheet, broken_image or error_outline);
+- scroll-into-view before a tap, so taps don't land on a floating nav;
+- the `STORE …` protocol lines that `capture` parses.
+
+An app's own harness is only its storyboard plus its fake world.
+
+## Tests (in FlutterForge)
+
+`uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' --with fonttools pytest -q tools/test_fshots.py`
+
+## Measured cost (2026-11-29, comic_bubble + la_cabine migration)
+
+- Before: building each app's harness took a mid-tier agent at high effort 350–440k
+  tokens, mostly on flaky UI steps and on watching simulator runs inside its context. A
+  refresh meant re-briefing an agent to run per-app scripts and read their logs.
+- Now, a refresh needs no agent: the orchestrator starts `refresh` in the background, reads
+  the summary (6 stage lines + 1 final, ~400 tokens), reads `sheet.jpg` only when `diff`
+  lists changes (564×414 for 2 changed shots ≈ 310 image tokens, ≈ w×h/750; 48 thumbnails
+  ≈ 5k), then runs `accept`. About 1–6k tokens against 100k+ for an agent run.
+- Wall time: render about 9 min for 126 comic_bubble images, 4 min for 80 la_cabine
+  images; capture about 175 s per locale per device plus ~170 s of build (comic_bubble),
+  about 31 s per locale (la_cabine).
+- Re-render check of the migration: comic_bubble 112 of 126 images pixel-identical, the
+  other 14 within 2/255 (Chrome rasterization); la_cabine 78 of 80 identical, 2 within
+  1/255 on 2–3 pixels.
+- One-time build: `fshots.py` with 48 tests, one mid-tier agent at medium effort (169k
+  tokens, 17 calls); the kit plus both harness migrations with one real capture run, one
+  mid-tier agent at medium effort (137k tokens, 38 calls). A new app's harness should cost
+  about one migration (storyboard and fake world), with flaky-step fixes going to the cheap
+  tier with one locale log.

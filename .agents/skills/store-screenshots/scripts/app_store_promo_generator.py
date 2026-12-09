@@ -13,7 +13,7 @@ composes the assets you give it.
 
 Quick mode: pass screenshots instead of a .json config (plus `headers`) to get
 a default storyboard. The config reference lives in the
-`play-store-screenshots` agent skill (~/.claude/skills).
+`store-screenshots` agent skill (~/.claude/skills).
 """
 
 import argparse

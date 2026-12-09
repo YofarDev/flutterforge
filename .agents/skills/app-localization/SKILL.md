@@ -8,7 +8,7 @@ description: Translate one of the owner's Flutter apps (ARB files) into new lang
 The orchestrator plans, briefs, checks and commits. Translator subagents only write ARB files and run the gate.
 The policy (which languages, CLDR plural tables, sources) is in
 [target-languages.md](../app-store-aso/references/target-languages.md); read §3, §5 and §6 first. Store listings and
-screenshots are separate jobs (`app-store-aso`, `play-store-aso`, `play-store-screenshots`).
+screenshots are separate jobs (`app-store-aso`, `play-store-aso`, `store-screenshots`).
 
 Read [LESSONS.md](LESSONS.md) first: past mistakes and the checks that caught them.
 

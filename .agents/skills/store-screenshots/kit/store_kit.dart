@@ -2,7 +2,7 @@
 //
 // Copied into apps as `integration_test/support/store_kit.dart` by
 // `fshots.sh kit`. DO NOT EDIT THE APP COPY: change the FlutterForge one
-// (.agents/skills/play-store-screenshots/kit/store_kit.dart) and re-run the
+// (.agents/skills/store-screenshots/kit/store_kit.dart) and re-run the
 // command, so every app keeps the same driver.
 //
 // Imports only Dart / Flutter / flutter_test / material_ui: no app code.

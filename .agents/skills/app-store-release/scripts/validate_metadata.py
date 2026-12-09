@@ -1,13 +1,25 @@
 """Validate App Store listing metadata in asc canonical layout.
 
 Usage: uv run python -I validate_metadata.py <app_repo> [--subscription]
+           [--categories "Photo & Video,Graphics & Design"]
 Reads <repo>/metadata/app-info/<loc>.json and metadata/version/<ver>/<loc>.json.
 Checks limits, keyword rules (separators, dups, filler, overlap/plurals with
-name+subtitle), other-platform mentions, legal links, renewal terms, whatsNew.
+name+subtitle and with the category words given), other-platform mentions,
+legal links, renewal terms (the 24-hour cancellation sentence), whatsNew.
+Warns (non-blocking) on keyword fields over 100 UTF-8 bytes and on subtitle
+words that repeat a name word. Category words (English App Store names) are
+checked in the en-* locales only; other storefronts show localized category
+names, which this script does not know.
 Exit 1 on any violation.
 """
 import json,glob,os,re,sys
-args=[a for a in sys.argv[1:] if not a.startswith('--')]
+argv=sys.argv[1:]
+CATS=''
+if '--categories' in argv:
+    i=argv.index('--categories')
+    if i+1>=len(argv): sys.exit('--categories needs a comma-separated list')
+    CATS=argv[i+1]; del argv[i:i+2]
+args=[a for a in argv if not a.startswith('--')]
 if not args: sys.exit(__doc__)
 repo=os.path.abspath(args[0]); app=os.path.basename(repo)
 vers=sorted(glob.glob(repo+'/metadata/version/*/'))
@@ -17,6 +29,10 @@ APPS={app:{'repo':repo,'version':os.path.basename(vers[0].rstrip('/')),'loc':loc
 FILL={'app','apps','free','gratis','gratuit','kostenlos','gratuito','ücretsiz','бесплатно','免费','無料','무료','مجاني','ฟรี','miễn phí','mới','अप','ऐप','앱','アプリ','应用','приложение','uygulama','aplikasi'}
 CJK=re.compile(r'[぀-ヿ㐀-鿿가-힯฀-๿]')
 def toks(s): return [t for t in re.split(r'[\s:：,，、&・\-–—.!?|/()]+',s.lower()) if t]
+CAT=set(toks(CATS.replace(',',' ')))-{'and','et','und','y','e'}
+# "24" followed by an hours word: the renewal sentence, not "24 languages".
+RENEW=re.compile(r'24\s*-?\s*(h\b|hours?|hrs?\b|heures?|stunden|horas?|ore\b|uur|timer|timmar|tuntia|tunnin|godzin|'
+                 r'saat|час|годин|ساع|घंटे|jam\b|giờ|ชั่วโมง|時間|小时|小時|시간|óra|ώρ|שעות|hodin|ur\b)',re.I)
 tot=0;bad=0
 def v(msg):
     global bad; bad+=1; print('VIOLATION',msg)
@@ -43,11 +59,14 @@ for app,c in APPS.items():
         ks=kw.split(',')
         if len(set(k.lower() for k in ks))!=len(ks): v(f'{t} dup keyword')
         nt=set(toks(a['name']+' '+a['subtitle'])); ntext=(a['name']+a['subtitle']).lower()
+        rep_=sorted(w for w in set(toks(a['subtitle']))&set(toks(a['name'])) if len(w)>2 or CJK.search(w))
+        if rep_: print(f'WARN {t} subtitle repeats name word(s) {",".join(rep_)}')
         for k in ks:
             kl=k.lower()
             if kl in FILL: v(f'{t} filler {k}')
             for w in toks(kl):
                 if w in nt: v(f'{t} keyword "{k}" overlaps name/subtitle')
+                if loc.startswith('en') and (w in CAT or any(w==c+'s' or c==w+'s' for c in CAT)): v(f'{t} keyword "{k}" repeats category word')
             if CJK.search(kl) and len(kl)>=2 and kl in ntext: v(f'{t} CJK keyword "{k}" inside name/subtitle')
             if not CJK.search(kl):
                 for k2 in ks:
@@ -58,7 +77,7 @@ for app,c in APPS.items():
             for s,n in [(b['description'],'desc'),(b['promotionalText'],'promo'),(a['name'],'name'),(a['subtitle'],'sub'),(kw,'kw')]:
                 if bw in s.lower(): v(f'{t} {n} mentions {bw}')
         if 'stdeula' not in b['description'] or a['privacyPolicyUrl'] not in b['description']: v(f'{t} missing legal links')
-        if c['kind']=='sub' and not re.search('24',b['description']): v(f'{t} no renewal terms')
+        if c['kind']=='sub' and not RENEW.search(b['description']): v(f'{t} no renewal terms (24-hour cancellation sentence)')
         if 'whatsNew' in b: v(f'{t} whatsNew present')
         print(f"{t:28} name{len(a['name']):3} sub{len(a['subtitle']):3} kw{len(kw):4} promo{len(b['promotionalText']):4} desc{len(b['description']):5}")
 print(f'\nSUMMARY: {tot} locales checked, {bad} violations')

@@ -38,4 +38,4 @@ call these. If an upstream skill is wrong, note it in
 
 Not vendored: ad-hoc distribution, analytics, Apple Ads, in-app events,
 notarization (macOS), PPP pricing, Wall of Apps, workflow graphs, shots
-pipeline (we use `play-store-screenshots`).
+pipeline (we use `store-screenshots`).

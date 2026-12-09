@@ -204,15 +204,60 @@ def test_check_limits_and_images(tmp_path, capsys):
     root = make_app(tmp_path, locales=("en-GB",))
     (root / "store" / "listing-en-GB.txt").write_text(LISTING.format(title="x" * 31, short="s"))
     mkimg(root / "assets/en-GB/phone/03.png", mode="RGBA")
-    mkimg(root / "assets/en-GB/phone/04.png", size=(1000, 2100))
+    mkimg(root / "assets/en-GB/phone/04.png", size=(1000, 2400))
+    mkimg(root / "assets/en-GB/phone/05.png", size=(1080, 2400))  # 20:9 is within 2.3x
     mkimg(root / "assets/en-GB/feature_graphic.png", size=(1000, 500))
     code, lines = run(root, capsys, "check")
     text = "\n".join(lines)
     assert code == 1
     assert "title: 31/30" in text
     assert "03.png: has an alpha channel" in text
-    assert "04.png: 1000x2100 longer side" in text
+    assert "04.png: 1000x2400 longer side more than 2.3 times" in text
+    assert "05.png" not in text
     assert "feature graphic is 1000x500" in text
+
+
+def test_screenshot_eligibility_warning(tmp_path, capsys):
+    root = make_app(tmp_path, locales=("en-GB",), shots=3)
+    mkimg(root / "assets/en-GB/phone/04.png", size=(1080, 2400))  # uploads, but 20:9 is not eligible
+    code, lines = run(root, capsys, "check", "-v")
+    assert code == 0, lines
+    assert any("phone: 3 of 4 screenshots are 9:16 or 16:9" in l for l in lines)
+    mkimg(root / "assets/en-GB/phone/04.png", size=(1080, 1920))
+    code, lines = run(root, capsys, "check", "-v")
+    assert not any("9:16 or 16:9" in l for l in lines)
+
+
+@pytest.mark.parametrize("field,value,level,needle", [
+    ("title", "Brain Quiz \U0001f9e0", "err", "emoji"),
+    ("title", "Math!! Battle", "err", "repeated special characters"),
+    ("title", "Mots crois\u00e9s :)", "err", "emoticon"),
+    ("title", "BRAIN Training", "warn", "ALL CAPS BRAIN"),
+    ("title", "Best Math Quiz", "warn", "promo wording best"),
+    ("shortDescription", "Guess the movie. Download now", "warn", "call to action"),
+    ("shortDescription", "Quiz \u2605 cin\u00e9ma", "warn", "emoji"),
+])
+def test_metadata_lint_flags(field, value, level, needle):
+    found = fplay.lint_metadata(field, value)
+    assert any(lv == level and needle in text for lv, text in found), found
+
+
+@pytest.mark.parametrize("field,value", [
+    ("title", "Who Made This Movie? Quiz"),
+    ("title", "Notes\u2122 : le n\u00b0 de page"),
+    ("title", "\u65e5\u672c\u8a9e\u30af\u30a4\u30ba"),
+    ("shortDescription", "Guess the film from its director, cast and year, offline."),
+    ("fullDescription", "BEST!! \U0001f3ac"),  # only title and short description are linted
+])
+def test_metadata_lint_clean(field, value):
+    assert fplay.lint_metadata(field, value) == []
+
+
+def test_check_fails_on_title_emoji(tmp_path, capsys):
+    root = make_app(tmp_path, locales=("en-GB",))
+    (root / "store" / "listing-en-GB.txt").write_text(LISTING.format(title="Quiz \U0001f3ac", short="s"))
+    code, lines = run(root, capsys, "check")
+    assert code == 1 and any("title: emoji/symbols" in l for l in lines)
 
 
 def test_unknown_locale_is_usage_error(tmp_path, capsys):
@@ -239,7 +284,8 @@ def test_push_new_listings_then_nothing_to_push(tmp_path, capsys, fake):
     code, lines = run(root, capsys, "push")
     assert code == 0
     assert "nothing-to-push" in lines[-1]
-    assert not kinds(fake.calls, "upload") and not kinds(fake.calls, "commit")
+    assert not kinds(fake.calls, "upload") and not kinds(fake.calls, "listing")
+    assert kinds(fake.calls, "commit") == [("commit", True)]  # the empty draft probe only
     assert kinds(fake.calls, "delete")  # the edit is discarded
 
 
@@ -302,9 +348,9 @@ def test_commit_error_hint_and_edit_deleted(tmp_path, capsys, fake):
     root = make_app(tmp_path, locales=("en-GB",))
     fake.fail_commit = fplay.ApiError(400, "Changes cannot be sent for review automatically. "
                                            "Please set the query parameter changesNotSentForReview to true.")
-    code, lines = run(root, capsys, "push")
+    code, lines = run(root, capsys, "push", "--submit")
     assert code == 1
-    assert any(l.startswith("ERR push api 400") and "--changes-not-sent-for-review" in l for l in lines)
+    assert any(l.startswith("ERR push api 400") and "without --submit" in l for l in lines)
     assert kinds(fake.calls, "delete")
 
 
@@ -360,6 +406,8 @@ def test_notes_sets_release_notes(tmp_path, capsys, fake):
     assert code == 1 and "pick one release" in lines[0]
     code, lines = run(root, capsys, "notes", str(notes), "--version-code", "20")
     assert code == 0, lines
+    assert "review=not-sent" in lines[-1]
+    assert kinds(fake.calls, "commit")[-1] == ("commit", True)
     rel = fake.track_body["releases"][1]
     assert rel["releaseNotes"] == [{"language": "en-GB", "text": "• New"},
                                    {"language": "fr-FR", "text": "• Nouveau"}]
@@ -386,16 +434,36 @@ def test_draft_probe_refused_before_uploads(tmp_path, capsys, fake):
         real_commit(edit, not_sent_for_review)
 
     fake.commit = commit
-    code, lines = run(root, capsys, "push", "--changes-not-sent-for-review")
+    code, lines = run(root, capsys, "push")  # draft is the default
     assert code == 1
-    assert any("draft refused" in l for l in lines)
+    assert any("draft refused" in l and "--submit" in l for l in lines)
     assert "stage=draft-probe" in lines[-1]
     assert not kinds(fake.calls, "upload") and not kinds(fake.calls, "listing")
+    code, lines = run(root, capsys, "push", "--submit")
+    assert code == 0, lines
+    assert "review=sent" in lines[-1]
 
 
 def test_draft_probe_ok_then_push(tmp_path, capsys, fake):
     root = make_app(tmp_path, locales=("en-GB",))
+    code, lines = run(root, capsys, "push")
+    assert code == 0, lines
+    assert "review=not-sent" in lines[-1]
+    assert kinds(fake.calls, "commit") == [("commit", True), ("commit", True)]  # probe + real commit
+
+
+def test_submit_sends_for_review_without_probe(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
+    code, lines = run(root, capsys, "push", "--submit")
+    assert code == 0, lines
+    assert "review=sent" in lines[-1]
+    assert kinds(fake.calls, "commit") == [("commit", False)]
+
+
+def test_legacy_draft_flag_still_saves_a_draft(tmp_path, capsys, fake):
+    root = make_app(tmp_path, locales=("en-GB",))
     code, lines = run(root, capsys, "push", "--changes-not-sent-for-review")
     assert code == 0, lines
     assert "review=not-sent" in lines[-1]
-    assert len(kinds(fake.calls, "commit")) == 2  # empty probe + real commit
+    code, lines = run(root, capsys, "push", "--submit", "--changes-not-sent-for-review")
+    assert code == 2 and "exclude each other" in lines[0]

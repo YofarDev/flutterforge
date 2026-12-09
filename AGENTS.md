@@ -26,7 +26,7 @@ Included in generated apps; scans are advisory and replace neither verification 
 
 Prerequisites: Bash and Flutter/Dart on `PATH`; most tools also need `uv`.
 
-Store screenshots (`fshots.sh`) and Google Play listings (`fplay.sh`) run from the template checkout: see the `play-store-screenshots` and `play-store-aso` skills.
+Store screenshots (`fshots.sh`) and Google Play listings (`fplay.sh`) run from the template checkout: see the `store-screenshots` and `play-store-aso` skills.
 
 The FlutterForge template repository intentionally has no `pubspec.yaml`. Its own gate is `./scripts/verify_template.sh`; use `--full` for real generated-app smoke checks when changing generation or shipped tooling. `verify_template.sh`, `tools/` and `personal_tools/` are not installed into generated apps.
 

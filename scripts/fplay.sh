@@ -9,18 +9,18 @@ usage() {
 Usage: fplay.sh [--root DIR] [--config FILE] <command> [options]
 
 Commands (each prints problem lines, the changes, and one final "FPLAY <cmd> ok|fail ..." line):
-  check     offline: text limits, image count/format/size/dimensions
+  check     offline: text limits, metadata-policy lint, images, screenshot eligibility
   diff      read-only: local listing vs live, per language and image set
-  push      check + diff, upload what differs, validate, commit (one edit, all languages)
+  push      check + diff, upload what differs, validate, commit as a draft (one edit, all languages)
   pull      write the live listing to <work_dir>/live/<locale>.txt and images.json
   notes F   release notes from <xx-YY>...</xx-YY> blocks onto a track's release
 
 Common options: --locales a,b  --key FILE  --jobs N (default 4)  -v
   diff/push: --text-only --images-only --force-images
-  push:      --validate-only --changes-not-sent-for-review
+  push:      --validate-only --submit (default: save a draft, not sent for review)
   pull:      --out DIR
   notes:     --track production|beta|alpha|internal  --version-code N
-             --validate-only --changes-not-sent-for-review
+             --validate-only --submit (default: draft)
 
 Config: play_listing.yaml at the app root. Key: --key, $FPLAY_KEY, config `key:`,
 or ~/.config/flutterforge/play-service-account.json (never inside the repo).

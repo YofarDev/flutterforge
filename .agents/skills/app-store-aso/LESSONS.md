@@ -1,34 +1,19 @@
 # app-store-aso lessons
 
-One dated line per lesson: symptom -> cause -> fix. Newest last. Read before every run.
+Short-lived notes between runs. A lesson lives here until it is folded into SKILL.md or a reference, then it is deleted.
 
-- 2026-11-28 comic_bubble pilot: metadata drafts still claimed "send a photo from the gallery's Share menu" although `listing-notes.md` said it was dropped -> Android-only share intent copied from the Play listing, drop was noted but never applied to the JSON -> in step 1 grep each description bullet against `ios/` and code; re-grep the metadata for every "dropped claim" noted in docs.
-- 2026-11-28 comic_bubble pilot: ja/zh/ko keyword fields listed "sticker/stamp" terms the app does not have -> keywords were generated per locale without a feature check -> in step 6 verify every keyword names a real feature (guideline 2.3.7).
-- 2026-11-28 comic_bubble pilot: fr-FR keyword field was exactly 100 characters but 103 bytes (accents) -> validator counts characters, Apple's ASC help says "100 bytes", other Apple pages say characters (conflict, UNVERIFIED) -> keep accented/CJK fields under 100 bytes when cheap and confirm on first paste into ASC; add a bytes line to the audit.
-- 2026-11-28 comic_bubble pilot: my first fr keyword draft added `comics` -> it is a plural of the name word `comic`, the validator caught it -> run the validator after every keyword edit and check name/subtitle tokens (including plurals) before writing.
-- 2026-11-28 comic_bubble pilot: promo text for non-English locales was a copy of the Play short description (74/170) -> it is the only unindexed, review-free conversion field -> use most of the 170 and keep it editable.
-- 2026-11-28 comic_bubble pilot: no search-volume source existed pre-launch -> competitor naming (maker/creator/generator pattern, top-10 names/subtitles via `itunes.apple.com/search` + `apps.apple.com` pages) was the only evidence -> label such swaps "hypothesis", get Apple Ads popularity (account) or Astro before the second keyword update.
-- 2026-11-28 `itunes.apple.com/search` returns competitors fast and free but is not the in-app ranking, and omits subtitles/IAP -> use it for discovery only; fetch `apps.apple.com/<cc>/app/id<ID>` for subtitle and IAP; never write "ranks #n".
-- 2026-11-28 vendored `asc-aso-audit` rule "screenshot captions are OCR-indexed since June 2025" is an industry observation, not an Apple statement (TechCrunch says AI tagging, not OCR; AppTweak sees no proof) -> treat as UNVERIFIED in audits; captions are written for conversion.
-- 2026-11-28 vendored `asc-aso-audit` and our validator check name/subtitle overlap but not category words, although Apple says not to repeat category words -> check Photo & Video / Graphics & Design (or the app's own categories) by hand.
-- 2026-11-28 Apple pages: CPP limit is 70 published at once (doubled 2025-10-29; older Tech Talk said 35) and CPP keywords are assigned from the version's keyword list, not a separate field; PPO only tests icon/screenshots/previews, max 3 treatments, 90 days, live app only; tags derive from en-US metadata and show only in the US -> encoded in the references; re-check them before each run.
-- 2026-11-28 Apple news 2026: product page headers, search result assets, Asset Library, preview tool (Aug-Oct), 50 localizations (Mar), iPhone Duo screenshot specs (Oct, required from April 2027) -> re-check the screenshot-specifications page before the next screenshot run.
-- 2026-11-28 keywords limit: ASC help says "100 bytes" on one page, "characters" on others → validator WARNs on >100 UTF-8 bytes (non-blocking); confirm on first `asc metadata push` and record the answer here.
-- 2026-11-28 vendored asc-aso-audit says screenshot captions are OCR-indexed → unverified (Apple: AI tags; AppTweak: no proof) → app-store-aso treats it as industry observation.
-- 2026-11-28 comic_bubble: CJK keyword lists trimmed to <=100 UTF-8 bytes (~33 chars) as a precaution; if ASC counts characters, expand ja/ko/zh-Hans keywords again.
-- 2026-11-29 r/AppStoreOptimization digest (971 posts, 227 threads read): no controlled keyword, PPO, CPP or event test exists there; the useful part is field reports -> stored in `references/practitioner-observations.md` with thread ids and strength tags; encoded in SKILL.md: keep the proven intent phrase in the name, long-tail screen (autocomplete + top-10 rating counts), Apple Ads popularity 5 = no data, locale-name trademark/competitor check, analytics mix pitfalls. Re-verify vendor claims before relying on them.
-- 2026-11-30 who_made_this_movie: translator subagents rendered "streak" as a TV-series word (fr série, de/it serie, ru серия, uk серія) and card "trading" as stock trading (ar تداول, id perdagangan); it manifesto and es-MX cartel also meant something else -> keywords were translated word by word -> before writing keywords, search each feature word alone in the target storefront and drop words that return another category.
-- 2026-11-30 who_made_this_movie: a compound name word (Filmquiz, Киноквиз) may leave the separate words "film"/"quiz" uncovered -> add them as keywords; whether Apple splits compounds is UNVERIFIED, and the validator does not flag the overlap.
-- 2026-11-30 who_made_this_movie: a one-word name suffix can be a wrong-audience head term (uk "Кіно" returns cinema tickets and streaming) -> search the suffix alone in its storefront before keeping it.
-- 2026-11-30 who_made_this_movie: moving words into a longer CJK subtitle makes keyword substrings repeat it (zh-Hans `集卡` inside `收集卡牌`) -> re-run the validator on a scratch copy with all proposals applied together, not row by row.
-- 2026-11-30 who_made_this_movie: ASO apply step -> have the audit also emit a proposals.json (file, field, exact old, new) and apply it all-or-nothing, replacing only the matched JSON string literal; then the diff is one line per row and matches the validated scratch copy.
-- 2026-11-30 la_cabine: the bullet "editorial backgrounds and poses" was false yet survived the Play copy, translation into 30 locales and the validator -> nobody compared look/quality claims with the generation pipeline -> in step 1 check every look/quality claim against the pipeline input (prompt, size) and one real before/after pair.
-- 2026-11-30 la_cabine: our en subtitle was character-identical to a competitor's -> the iTunes search API returns no subtitles -> read the apps.apple.com subtitles of the top 3-5 apps for the core phrase and compare them with ours (step 7b).
-- 2026-11-30 la_cabine: en-GB / fr-CA / es-MX / pt-PT keywords were written as "different words" supplements -> a variant that is the main localization of its language in a storefront needs the core set -> use it as a supplement only where that storefront also offers the parent.
-- 2026-11-30 la_cabine: translated keyword fields held a competitor app name (ko 코디북) and wrong-intent words (zh 变装 -> cross-dressing dating, es-MX quinceañera -> party planners) -> search each non-obvious keyword alone in its storefront, for every translated field.
-- 2026-11-30 la_cabine: validate_metadata.py's subscription check `re.search('24', description)` passes on "Available in 24 languages" -> false negative -> check the renewal-terms sentence by hand until the validator matches it.
-- 2026-11-30 la_cabine: a newly drafted promo said "snap a garment" although garments can only be picked from the library -> new copy was not re-checked against code -> verify every verb in drafted strings (snap, scan, share) like an existing claim.
-- 2026-11-30 unrot: another app is named "Unrot" (57k US ratings, first result for the bare brand word) and only the full store name had been considered -> search the bare brand word in several storefronts before the name and ASC record are fixed; a hit is an owner decision plus a trademark search.
-- 2026-11-30 unrot: after fixing wrong name words (fi, nl), the old words stayed in a screenshot caption, the Play listing and an app UI string pattern -> after any name change grep captions, docs/play-store and lib/l10n for the old word and list the hits as follow-ups.
-- 2026-11-30 unrot: a drafted subtitle repeated a name word ("Mental math ..." under "... Math Roguelite") and the validator passed it -> it only checks keywords; check each proposed subtitle against the name tokens by hand and say so if one repeats.
-- 2026-11-30 unrot: apps.apple.com returned HTTP 429 on the third spaced page read while other sessions ran ASO research -> plan 2-3 product-page reads per session, closest competitors first.
+Format, newest last: `- <date> <app> [proposed|confirmed|open]: symptom -> cause -> fix`.
+
+- **proposed**: seen once. Keep it in mind; do not treat it as a rule.
+- **confirmed**: seen again on a second app, or the owner agreed. Follow it, and propose folding it into SKILL.md.
+- **open**: a question waiting for evidence; say in the audit whether this run answered it.
+
+Rules for this file: an agent appends only `proposed` (or `open`) entries; only the owner's yes makes an entry `confirmed`, folds
+it into SKILL.md or deletes it. Keep it under 15 entries: past that, propose to the owner which ones to fold in or drop.
+History: the 30 lessons of 2026-11-28..30 (comic_bubble, who_made_this_movie, la_cabine, unrot) were folded into SKILL.md,
+the references and `validate_metadata.py` on 2026-12-09; see git history for the original wording.
+
+- 2026-11-28 comic_bubble [open]: ASC help says the keyword field is "100 bytes", other Apple pages say characters, and the
+  validator only warns above 100 UTF-8 bytes -> comic_bubble's CJK fields were trimmed to ~33 characters as a precaution, while
+  some zh/vi fields of the four apps are still 102-168 bytes (2026-12-09) -> record what ASC accepts on the first
+  `asc metadata push` with such a field; if it counts characters, expand the trimmed CJK keywords.

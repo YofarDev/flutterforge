@@ -30,6 +30,7 @@ Config reference: `store_shots.yaml` at the app root (override with --config).
       budget: {headline: 1.4, kicker: 1.6, sub: 1.4}   # ratio x widest source width
       budget_by_layout: {hero: {headline: 40}}         # absolute width, wins over ratio
       cjk_line_units: 22                    # ja/zh headline segment wider than this needs a \\n
+      banned_terms: {fr: ["imbattable"]}    # extra policy-wording regexes per language (warnings)
     glossary: l10n/glossary.yaml            # do_not_translate list (optional file)
 
 The generator treats unknown locales as an error (the locale must be in the
@@ -71,6 +72,79 @@ KNOWN_FIELDS = ("kicker", "headline", "sub", "labels")
 DEFAULT_FALLBACK = ["Avenir Next", "Helvetica Neue", "Arial", "sans-serif"]
 GENERIC_FAMILIES = {"serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui"}
 ASPECT_IGNORED = "aspect ratio above 2:1"
+
+# Store-policy wording in captions (rankings, price, promotions, calls to action),
+# per language: copy-check warns, a human judges the context ("ad-free" is fine).
+# Extend per app with store_shots.yaml copy.banned_terms {lang: [regex, ...]}.
+BANNED_ANY = [r"#\s*1(?!\d)", r"\d+\s*%"]
+BANNED_BY_LANG = {
+    "en": [r"best", r"number one", r"no\.?\s*1", r"free", r"(download|install|play|try|get it) now", r"sale",
+           r"discount", r"top[- ]rated", r"app of the year"],
+    "fr": [r"meilleure?s?", r"num[ée]ro\s*1", r"n°\s*1", r"gratuite?s?", r"(t[ée]l[ée]chargez|installez|jouez|essayez)"
+           r"(-le)? (maintenant|vite)", r"soldes", r"promo(tion)?", r"r[ée]duction"],
+    "de": [r"beste[nrs]?", r"nummer\s*1", r"kostenlos", r"gratis", r"jetzt (herunterladen|laden|installieren|spielen|testen)",
+           r"rabatt", r"angebot", r"sale"],
+    "es": [r"mejor(es)?", r"n[úu]mero\s*1", r"gratis", r"gratuit[oa]s?", r"(desc[áa]rga(lo)?|instala|juega|prueba) (ahora|ya)",
+           r"oferta", r"descuento", r"rebajas"],
+    "it": [r"miglior[ei]?", r"numero\s*1", r"gratis", r"gratuit[oaie]", r"(scarica|installa|gioca|prova) (ora|subito)",
+           r"sconto", r"offerta", r"saldi"],
+    "pt": [r"melhor(es)?", r"n[úu]mero\s*1", r"gr[áa]tis", r"gratuit[oa]s?", r"(baixe|instale|jogue|experimente) (agora|j[áa])",
+           r"desconto", r"promo[çc][ãa]o", r"oferta"],
+    "nl": [r"beste", r"nummer\s*1", r"gratis", r"(download|installeer|speel|probeer) (nu|het nu)", r"korting",
+           r"aanbieding", r"uitverkoop"],
+    "sv": [r"b[äa]sta", r"nummer\s*1", r"gratis", r"(ladda ner|installera|spela|testa) nu", r"rabatt", r"rea"],
+    "da": [r"bedste", r"nummer\s*1", r"gratis", r"(download|installer|spil|pr[øo]v) nu", r"rabat", r"udsalg"],
+    "no": [r"beste", r"nummer\s*1", r"gratis", r"(last ned|installer|spill|pr[øo]v) n[åa]", r"rabatt", r"salg"],
+    "nb": [r"beste", r"nummer\s*1", r"gratis", r"(last ned|installer|spill|pr[øo]v) n[åa]", r"rabatt", r"salg"],
+    "fi": [r"paras", r"parhaat", r"yk[kö]{2}nen", r"ilmai(nen|seksi)", r"(lataa|pelaa|kokeile) nyt", r"alennus", r"ale"],
+    "pl": [r"najlepsz\w*", r"numer\s*1", r"darmow\w*", r"za darmo", r"(pobierz|zagraj|wypr[óo]buj) (teraz|ju[żz])",
+           r"zni[żz]k\w*", r"promocj\w*", r"wyprzeda[żz]\w*"],
+    "cs": [r"nejlep[šs][íi]", r"[čc][íi]slo\s*1", r"zdarma", r"(st[áa]hn[ěe]te|st[áa]hni|hraj(te)?) (te[ďd]|nyn[íi])",
+           r"sleva", r"v[ýy]prodej"],
+    "tr": [r"en iyi", r"1 numara", r"[üu]cretsiz", r"bedava", r"(hemen|[şs]imdi) (indir|oyna|y[üu]kle|dene)",
+           r"indirim", r"kampanya"],
+    "ru": [r"лучш\w*", r"номер\s*1", r"№\s*1", r"бесплатн\w*", r"(скачай(те)?|установи(те)?|играй(те)?) (сейчас|прямо сейчас)",
+           r"скидк\w*", r"распродаж\w*", r"акци[яи]"],
+    "uk": [r"найкращ\w*", r"номер\s*1", r"№\s*1", r"безкоштовн\w*", r"(завантаж(те)?|встанови(ть)?|грай(те)?) (зараз|негайно)",
+           r"знижк\w*", r"розпродаж\w*", r"акці[яї]"],
+    "el": [r"καλύτερ\w*", r"νούμερο\s*1", r"δωρεάν", r"(κατέβασέ το|παίξε|εγκατάστησέ το) τώρα", r"έκπτωσ\w*", r"προσφορ\w*"],
+    "ro": [r"cel(e|ui)? mai bun\w*", r"num[ăa]rul\s*1", r"gratuit\w*", r"gratis", r"(descarc[ăa]|joac[ăa]|instaleaz[ăa]) acum",
+           r"reducere", r"ofert[ăa]"],
+    "hu": [r"legjobb", r"els[őo] sz[áa]m[úu]", r"ingyen(es)?", r"(t[öo]ltsd le|j[áa]tssz|telep[íi]tsd) most", r"kedvezm[ée]ny",
+           r"akci[óo]"],
+    "vi": [r"t[ốo]t nh[ấa]t", r"s[ốo]\s*1", r"mi[ễe]n ph[íi]", r"t[ảa]i (ngay|xu[ốo]ng ngay)", r"ch[ơo]i ngay",
+           r"gi[ảa]m gi[áa]", r"khuy[ếe]n m[ãa]i"],
+    "id": [r"terbaik", r"nomor\s*1", r"gratis", r"(unduh|download|main|coba) sekarang", r"diskon", r"promo"],
+    "ms": [r"terbaik", r"nombor\s*1", r"percuma", r"(muat turun|main|cuba) sekarang", r"diskaun", r"promosi"],
+    # scripts without word spaces: plain substrings
+    "ja": [r"最高", r"最強", r"No\.?\s*1", r"ナンバーワン", r"無料", r"今すぐ(ダウンロード|インストール|プレイ)", r"割引", r"セール"],
+    "ko": [r"최고", r"1위", r"무료", r"지금 (다운로드|설치|플레이)", r"할인", r"세일"],
+    "zh": [r"最好", r"最佳", r"第一", r"免[费費]", r"(立即|马上|馬上)下[载載]", r"折扣", r"促[销銷]", r"特[价價]"],
+    "th": [r"ดีที่สุด", r"อันดับ\s*1", r"ฟรี", r"ดาวน์โหลด(เลย|ตอนนี้)", r"เล่นเลย", r"ส่วนลด", r"ลดราคา"],
+    "hi": [r"सबसे अच्छा", r"सर्वश्रेष्ठ", r"नंबर\s*1", r"मुफ़?्त", r"अभी (डाउनलोड|खेलें|इंस्टॉल)", r"छूट", r"सेल"],
+    "ar": [r"الأفضل", r"أفضل", r"رقم\s*1", r"مجان\w*", r"(حمّل|حمل|نزّل|نزل|العب) الآن", r"خصم", r"تخفيض"],
+    "he": [r"הטוב ביותר", r"מספר\s*1", r"חינם", r"(הורד|הורידו|שחק|שחקו) עכשיו", r"הנחה", r"מבצע"],
+}
+UNSPACED_LANGS = {"ja", "ko", "zh", "th", "hi", "ar", "he"}
+
+
+def banned_patterns(lang, extra=None):
+    """Compiled policy-wording patterns for one language (+ store_shots.yaml extras)."""
+    pats = list(BANNED_BY_LANG.get(lang, [])) + list((extra or {}).get(lang, []))
+    if lang in UNSPACED_LANGS:
+        out = [re.compile(x, re.I) for x in pats]
+    else:
+        out = [re.compile(r"(?<!\w)(?:%s)(?!\w)" % x, re.I) for x in pats]
+    return out + [re.compile(x) for x in BANNED_ANY]
+
+
+def numbers_in(text):
+    """Sorted digit runs of a caption, with native digits mapped to ASCII and
+    thousands separators dropped ("1 000", "1.000", "١٠٠٠" -> "1000")."""
+    ascii_ = "".join(str(unicodedata.digit(c)) if c.isdigit() and unicodedata.digit(c, None) is not None else c
+                     for c in text)
+    runs = re.findall(r"\d{1,3}(?:[ .,\u00a0\u202f']\d{3})+(?!\d)|\d+", ascii_)
+    return sorted(re.sub(r"\D", "", r) for r in runs)
 
 
 # --------------------------------------------------------------------------- #
@@ -754,7 +828,7 @@ def generator_path():
     env = os.environ.get("FSHOTS_GENERATOR")
     if env:
         return Path(env)
-    return SCRIPT_DIR.parent / ".agents/skills/play-store-screenshots/scripts/app_store_promo_generator.py"
+    return SCRIPT_DIR.parent / ".agents/skills/store-screenshots/scripts/app_store_promo_generator.py"
 
 
 def generator_cmd(engine, promo_path, locales, out_dir):
@@ -1406,6 +1480,8 @@ def cmd_copy_check(ctx, font_index=None):
     ratios = copy_cfg.get("budget") or {}
     by_layout = copy_cfg.get("budget_by_layout") or {}
     cjk_units = int(copy_cfg.get("cjk_line_units", 22))
+    banned_extra = copy_cfg.get("banned_terms") or {}
+    banned_cache = {}
     glossary_terms = []
     if cfg.glossary.is_file():
         try:
@@ -1459,6 +1535,9 @@ def cmd_copy_check(ctx, font_index=None):
                 continue
             lang = loc.split("-")[0].lower()
             is_source = loc in sources
+            if lang not in banned_cache:
+                banned_cache[lang] = banned_patterns(lang, banned_extra)
+            banned = banned_cache[lang]
             for slide in promo.slides:
                 sid = slide.get("id")
                 layout = slide.get("layout", "hero")
@@ -1489,6 +1568,36 @@ def cmd_copy_check(ctx, font_index=None):
                         emit("err", "%s %s: entry must be an object" % (loc, tag))
                         continue
                     pp = prim_parts[pi] if pi < len(prim_parts) and isinstance(prim_parts[pi], dict) else None
+                    if not is_source and pp:
+                        def _texts(d):
+                            vals = []
+                            for k in KNOWN_FIELDS:
+                                v = d.get(k)
+                                vals += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+                            return " ".join(vals)
+                        # every number the source writes in digits must survive; extra digits
+                        # are fine (a source may spell "Three" where ja writes 3)
+                        got = numbers_in(_texts(part))
+                        lost = []
+                        for n in numbers_in(_texts(pp)):
+                            if n in got:
+                                got.remove(n)
+                            else:
+                                lost.append(n)
+                        if lost:
+                            emit("err", "%s %s: %s's number(s) %s missing (captions must match the app)"
+                                 % (loc, tag, primary, ",".join(lost)))
+                    for field in ("kicker", "headline", "sub", "labels"):
+                        val = part.get(field)
+                        for txt in (val if isinstance(val, list) else [val]):
+                            if not isinstance(txt, str):
+                                continue
+                            plain = txt.replace("*", "").replace("\\n", " ")
+                            for pat in banned:
+                                m = pat.search(plain)
+                                if m:
+                                    emit("warn", "%s %s.%s: policy wording '%s' (ranking, price, promotion or call to "
+                                         "action)" % (loc, tag, field, m.group(0)))
                     required = set(pp.keys()) & set(KNOWN_FIELDS) if pp else {"headline"}
                     for field in sorted(required):
                         if field not in part:
@@ -1576,7 +1685,7 @@ class _Prefix:
 # --------------------------------------------------------------------------- #
 
 def kit_source():
-    return SCRIPT_DIR.parent / ".agents/skills/play-store-screenshots/kit/store_kit.dart"
+    return SCRIPT_DIR.parent / ".agents/skills/store-screenshots/kit/store_kit.dart"
 
 
 def cmd_kit(ctx):

@@ -862,3 +862,44 @@ def test_copy_check_split_font_and_installed_namesake(tmp_path, capsys, fonts):
     promo.write_text(json.dumps(data))
     code, lines = run(root, capsys, "copy-check", "-v")
     assert "WARN copy-check fr-FR a.headline split-font U+0051" in lines, lines
+
+
+def test_copy_check_numbers_must_survive_translation(tmp_path, capsys, fonts):
+    en = {"a": {"headline": "Over 1,000 films", "kicker": "Premium"}, "b": {"headline": "24 modes", "sub": "A sub line"}}
+    fr = {"a": {"headline": "Plus de 1 000 films", "kicker": "Premium"}, "b": {"headline": "Modes", "sub": "Une sub"}}
+    root = cc_app(tmp_path, fr)
+    write_copy(root, "en-US", en)
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 1
+    assert any("fr-FR b: en-US's number(s) 24 missing" in l for l in lines), lines
+    assert not any("fr-FR a:" in l and "missing" in l for l in lines)   # 1,000 == 1 000
+    fr["b"]["sub"] = "24 modes"                               # a number may move to another field
+    write_copy(root, "fr-FR", fr)
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 0, lines
+    fr["b"]["headline"] = "3 modes"                           # digits for a spelled-out source word are fine
+    write_copy(root, "fr-FR", fr)
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 0, lines
+
+
+def test_copy_check_policy_wording_per_language(tmp_path, capsys, fonts):
+    fr = dict(FR_OK, b={"headline": "Le *meilleur* quiz", "sub": "Gratuit"})
+    root = cc_app(tmp_path, fr)
+    code, lines = run(root, capsys, "copy-check", "-v")
+    assert code == 0, lines                                   # warnings only: a human judges
+    text = "\n".join(lines)
+    assert "WARN copy-check fr-FR b.headline: policy wording 'meilleur'" in text
+    assert "WARN copy-check fr-FR b.sub: policy wording 'Gratuit'" in text
+    edit_cfg(root, lambda d: d["copy"].update(banned_terms={"fr": ["deux"]}))
+    write_copy(root, "fr-FR", FR_OK)
+    code, lines = run(root, capsys, "copy-check", "-v")
+    assert any("policy wording 'Deux'" in l for l in lines), lines
+
+
+def test_banned_patterns_word_bounds():
+    en = fshots.banned_patterns("en")
+    assert not any(p.search("Freedom to explore") for p in en)
+    assert any(p.search("The best quiz") for p in en)
+    assert any(p.search("無料で遊べる") for p in fshots.banned_patterns("ja"))
+    assert fshots.numbers_in("١٠٠٠ فيلم") == ["1000"]
