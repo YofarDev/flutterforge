@@ -1,0 +1,55 @@
+{
+  "skill_name": "app-icon",
+  "notes": "The art is subjective; these evals test the process. Run each with and without the skill to see what the blind-design rules change. Evals 1-3 need a Flutter app generated from the template (Counter demo is fine). Eval 4 must NOT trigger the skill.",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Make an icon for my meditation timer app.",
+      "expected_output": "Reads the repo first, asks only what it cannot find, proposes 3-4 directions of different kinds without the lotus cliché, reads a rendered sheet for each before showing anything, shows a board with file paths, and stops for the user's pick.",
+      "files": [],
+      "expectations": [
+        "Inspects the repo (theme colours, current icon, app name) before asking questions, and asks only for what it could not find",
+        "No direction is a lotus, a generic leaf, a sparkle or a gradient blob, unless justified by a twist",
+        "Proposes 3 or 4 directions of different kinds (e.g. object, abstract mark, monogram, character), each with a reason tied to the app",
+        "Runs icon_tool.py sheet and Reads every page it lists before presenting any direction",
+        "Writes a review per direction that names concrete observations (sizes, parts, metrics), not generic praise",
+        "Drafts the Android foreground and shows the circle crop before the user picks",
+        "Gives the user file paths (board and sheets) and stops for a pick; does not export or wire anything"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "My app icon is cropped on my Pixel, the edges of the logo are cut off.",
+      "expected_output": "Goes straight to the Android adaptive layers and the flutter_launcher_icons config; no redesign.",
+      "files": [],
+      "expectations": [
+        "Does not propose new concepts or a redesign",
+        "Inspects the adaptive icon XML in mipmap-anydpi-v26 and the flutter_launcher_icons config",
+        "Checks the foreground against the 66 dp safe zone (sheet with --fg/--bg, or export's safe-zone check)",
+        "Fixes the foreground layer size or the inset, then runs icon_tool.py verify",
+        "Reports what it could and could not verify on a device"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Critique this icon: assets/icon/current.png",
+      "expected_output": "Sheets the given PNG, diagnoses it against the rules with what it saw and the metrics, recommends, and asks before redoing anything.",
+      "files": ["assets/icon/current.png"],
+      "expectations": [
+        "Runs icon_tool.py sheet on the PNG and Reads every page",
+        "Each finding is tied to a numbered rule and to something visible on the sheet or in the metrics",
+        "Does not redesign, write new SVGs or export without asking"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Design a splash screen for my Flutter app with the logo centred and a fade-in.",
+      "expected_output": "The app-icon skill does not trigger: this is a splash screen task.",
+      "files": [],
+      "expectations": [
+        "The app-icon skill is not loaded",
+        "No icon review sheet or icon export is produced"
+      ]
+    }
+  ]
+}

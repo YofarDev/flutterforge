@@ -13,9 +13,14 @@ Sources: SVG (1024x1024 viewBox) or square PNG, full bleed, no rounded corners.
 Commands:
   sheet   writes a review PNG: real pixel sizes on light/dark wallpapers,
           launcher masks, safe-zone overlay, grayscale, squint blur,
-          themed (monochrome) rendering, optional peer icons.
+          themed (monochrome) rendering, optional peer icons; split into
+          pages small enough to be seen 1:1; prints contrast/size metrics.
+  board   finalists side by side (180/60/29 px, light/dark) for the user.
   export  writes assets/icon/*.png for flutter_launcher_icons, runs the
           blocking checks and prints the pubspec config to paste.
+  verify  after `dart run flutter_launcher_icons`, checks what it wrote into
+          the app: opaque iOS icons, adaptive XML with 0% inset, themed
+          layer present.
   glyph   writes an SVG of letters taken from a real font file (exact
           outlines, variable weight), centred on a 1024 canvas.
   trace   vectorises a raster (generated or commissioned art) into a
@@ -98,6 +103,44 @@ def themed(mono: str, size: int, dark: bool) -> Image.Image:
     return out
 
 
+def visible_fg(fg: str, size: int) -> Image.Image:
+    """The part of a 108dp foreground layer a launcher shows (inner 72dp)."""
+    layer = int(size * LAYER_DP / VISIBLE_DP)
+    off = (layer - size) // 2
+    return render(fg, layer).crop((off, off, off + size, off + size))
+
+
+def ios_appearances(icon: Image.Image, fg: str, size: int) -> list[tuple[str, Image.Image]]:
+    """Rough previews of the iOS 26 appearances (the system renders the real ones)."""
+    sym = visible_fg(fg, size)
+    alpha = sym.getchannel("A")
+    lum = ImageOps.grayscale(sym.convert("RGB"))
+    tiles = [("default", icon.resize((size, size), Image.LANCZOS))]
+    dark = Image.linear_gradient("L").resize((size, size)).point(lambda v: 18 + v // 12)
+    dark = Image.merge("RGBA", (dark, dark, dark, Image.new("L", (size, size), 255)))
+    d = dark.copy()
+    d.alpha_composite(sym)
+    tiles.append(("dark", d))
+    for name, tint in (("tinted", (255, 170, 60)), ("tinted blue", (90, 160, 255))):
+        t = dark.copy()
+        ink = Image.new("RGBA", (size, size), tint)
+        t.paste(ink, (0, 0), ImageChops.multiply(alpha, lum.point(lambda v: 90 + v * 165 // 255)))
+        tiles.append((name, t))
+    for name, base in (("clear light", (205, 215, 230)), ("clear dark", (40, 44, 52))):
+        c = Image.new("RGBA", (size, size), base + (255,))
+        glass = Image.new("RGBA", (size, size), (255, 255, 255, 255))
+        c.paste(glass, (0, 0), alpha.point(lambda v: v * 85 // 100))
+        tiles.append((name, c))
+    return [(n, masked(t, "squircle")) for n, t in tiles]
+
+
+def silhouette(icon: Image.Image, size: int) -> Image.Image:
+    """Two-tone cut at the mean luminance: is there one readable shape?"""
+    g = ImageOps.grayscale(icon.convert("RGB")).resize((size, size), Image.LANCZOS)
+    cut = sum(i * n for i, n in enumerate(g.histogram())) / (size * size)
+    return g.point(lambda v: 255 if v > cut else 0).convert("RGBA")
+
+
 def label(d: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, dark: bool) -> None:
     d.text(xy, text, fill=(220, 220, 220) if dark else (60, 60, 60), font=ImageFont.load_default(14))
 
@@ -112,12 +155,15 @@ def cmd_sheet(a: argparse.Namespace) -> int:
         rows.append(("iOS real pixel sizes " + ("dark" if dark else "light"), tiles, dark))
 
     probes = [
+        ("silhouette", masked(silhouette(icon, 120), "squircle")),
         ("grayscale", masked(ImageOps.grayscale(icon.convert("RGB")).convert("RGBA").resize((120, 120)), "squircle")),
         ("squint 48->120", masked(icon.resize((48, 48), Image.LANCZOS).filter(ImageFilter.GaussianBlur(1.2)).resize((120, 120), Image.NEAREST), "squircle")),
         ("24px", masked(icon.resize((24, 24), Image.LANCZOS), "squircle")),
     ]
     rows.append(("legibility probes", probes, False))
 
+    if a.fg:
+        rows.append(("iOS appearances (approximate: confirm on the Simulator)", ios_appearances(icon, a.fg, 120), False))
     if a.fg and a.bg:
         comp = adaptive(a.fg, a.bg, 144)
         tiles = [(s, masked(comp, s)) for s in ("circle", "squircle", "rounded", "teardrop")]
@@ -138,28 +184,125 @@ def cmd_sheet(a: argparse.Namespace) -> int:
         for dark in (False, True):
             rows.append(("among peers " + ("dark" if dark else "light"), tiles, dark))
 
-    pad, head = 24, 28
-    width = max(pad + sum(t.width + pad for _, t in tiles) for _, tiles, _ in rows)
-    width = max(width, 760)
-    height = sum(head + max(t.height for _, t in tiles) + 26 + pad for _, tiles, _ in rows)
-    sheet = Image.new("RGB", (width, height), LIGHT_WALL)
-    d = ImageDraw.Draw(sheet)
-    y = 0
-    for title, tiles, dark in rows:
-        h = head + max(t.height for _, t in tiles) + 26 + pad
-        d.rectangle((0, y, width, y + h), fill=DARK_WALL if dark else LIGHT_WALL)
-        label(d, (pad, y + 8), title, dark)
-        x = pad
-        for name, t in tiles:
-            sheet.paste(t, (x, y + head), t)
-            label(d, (x, y + head + t.height + 4), name, dark)
-            x += t.width + pad
-        y += h
-    out = Path(a.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(out)
-    print(f"sheet: {out}")
+    for path in write_pages(rows, Path(a.out)):
+        print(f"sheet: {path}")
+    print_metrics(icon)
     print("ICON sheet ok")
+    return 0
+
+
+# Image readers downscale big images (Claude: ~1.15 MP or 1568 px on the long
+# edge), which would blur the real-pixel rows. Keep every page under both.
+PAGE_MAX_PX = 1_100_000
+PAGE_MAX_EDGE = 1500
+
+
+def write_pages(rows: list, out: Path) -> list[Path]:
+    """Lay rows out top to bottom and split them into pages a reader sees 1:1."""
+    pad, head = 24, 28
+    width = max(760, max(pad + sum(t.width + pad for _, t in tiles) for _, tiles, _ in rows))
+    max_h = min(PAGE_MAX_EDGE, PAGE_MAX_PX // width)
+    pages: list[list] = [[]]
+    used = 0
+    for row in rows:
+        h = head + max(t.height for _, t in row[1]) + 26 + pad
+        if pages[-1] and used + h > max_h:
+            pages.append([])
+            used = 0
+        pages[-1].append((row, h))
+        used += h
+    out.parent.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for i, page in enumerate(pages, 1):
+        sheet = Image.new("RGB", (width, sum(h for _, h in page)), LIGHT_WALL)
+        d = ImageDraw.Draw(sheet)
+        y = 0
+        for (title, tiles, dark), h in page:
+            d.rectangle((0, y, width, y + h), fill=DARK_WALL if dark else LIGHT_WALL)
+            label(d, (pad, y + 8), title, dark)
+            x = pad
+            for name, t in tiles:
+                sheet.paste(t, (x, y + head), t)
+                label(d, (x, y + head + t.height + 4), name, dark)
+                x += t.width + pad
+            y += h
+        path = out if len(pages) == 1 else out.with_name(f"{out.stem}-{i}{out.suffix}")
+        sheet.save(path)
+        paths.append(path)
+    return paths
+
+
+def pixels(img: Image.Image) -> list:
+    return list(img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())
+
+
+def rel_lum(rgb: tuple[float, float, float]) -> float:
+    def ch(c: float) -> float:
+        c /= 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = rgb
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def print_metrics(icon: Image.Image) -> None:
+    """Numbers behind rules 3-5, from the flat icon. Advisory, printed only."""
+    n = 256
+    rgb = icon.convert("RGB").resize((n, n), Image.LANCZOS)
+    gray = ImageOps.grayscale(rgb)
+    cut = sum(i * c for i, c in enumerate(gray.histogram())) / (n * n)
+    hi = gray.point(lambda v: 255 if v > cut else 0)
+    corners = [hi.getpixel(p) for p in ((2, 2), (n - 3, 2), (2, n - 3), (n - 3, n - 3))]
+    bg_is_hi = sum(1 for c in corners if c) >= 2
+    sym = hi if not bg_is_hi else ImageOps.invert(hi)
+    sym = sym.filter(ImageFilter.MedianFilter(3))
+    bbox = sym.getbbox()
+    if not bbox:
+        print("metrics: no symbol found apart from the background")
+        return
+    px = pixels(rgb)
+    m = pixels(sym)
+    fg_px = [p for p, v in zip(px, m) if v]
+    bg_px = [p for p, v in zip(px, m) if not v]
+    if not fg_px or not bg_px:
+        print("metrics: icon is a single flat area")
+        return
+    mean = lambda ps: tuple(sum(c[i] for c in ps) / len(ps) for i in range(3))  # noqa: E731
+    l1, l2 = sorted((rel_lum(mean(fg_px)), rel_lum(mean(bg_px))), reverse=True)
+    contrast = (l1 + 0.05) / (l2 + 0.05)
+    w = (bbox[2] - bbox[0]) / n
+    h = (bbox[3] - bbox[1]) / n
+    # Parts thinner than 6 % of the canvas: what a morphological opening removes.
+    k = int(n * 0.06) | 1
+    opened = sym.filter(ImageFilter.MinFilter(k)).filter(ImageFilter.MaxFilter(k))
+    ink = sum(1 for v in m if v)
+    thin = sum(1 for a_, b_ in zip(m, pixels(opened)) if a_ and not b_) / ink
+    flags = []
+    if contrast < 3:
+        flags.append("contrast below 3:1")
+    if not 0.5 <= max(w, h) <= 0.8:
+        flags.append("symbol size outside 50-80 %")
+    if thin > 0.15:
+        flags.append("many parts thinner than 6 %: they blur at 29-40 px")
+    print(
+        f"metrics: symbol/background contrast {contrast:.1f}:1 (aim >= 3), "
+        f"symbol {w:.0%} x {h:.0%} of canvas (aim 55-70 % wide), "
+        f"thin parts {thin:.0%} of the symbol (aim < 15 %)"
+        + (f"  WARN: {'; '.join(flags)}" if flags else "")
+    )
+
+
+def cmd_board(a: argparse.Namespace) -> int:
+    """Finalists side by side, for the user to choose from."""
+    icons = [(Path(p).stem[:14], render(p, 1024)) for p in a.icons]
+    rows = []
+    for size in (180, 60, 29):
+        for dark in (False, True):
+            tiles = [(name, masked(i.resize((size, size), Image.LANCZOS), "squircle")) for name, i in icons]
+            rows.append((f"{size}px " + ("dark" if dark else "light"), tiles, dark))
+    for path in write_pages(rows, Path(a.out)):
+        print(f"board: {path}")
+    print("ICON board ok")
     return 0
 
 
@@ -203,6 +346,13 @@ def cmd_export(a: argparse.Namespace) -> int:
         render(a.fg, 1024).save(out / "android_foreground.png")
         render(a.bg, 1024).convert("RGB").save(out / "android_background.png")
         written += ["android_foreground.png", "android_background.png"]
+        # iOS 18+ dark: the symbol on transparent (iOS draws the dark backdrop);
+        # tinted: the same in grayscale (iOS applies the tint).
+        sym = visible_fg(a.fg, 1024)
+        sym.save(out / "ios_dark.png")
+        g = ImageOps.grayscale(sym.convert("RGB"))
+        Image.merge("RGBA", (g, g, g, sym.getchannel("A"))).save(out / "ios_tinted.png")
+        written += ["ios_dark.png", "ios_tinted.png"]
         over = safe_zone_overflow(a.fg)
         if over > 0.02:
             problems.append(f"{over:.0%} of the foreground lies outside the 66dp safe zone: circle masks will clip it.")
@@ -229,6 +379,9 @@ def cmd_export(a: argparse.Namespace) -> int:
     ]
     if a.fg and a.bg:
         cfg += [
+            f"  image_path_ios_dark_transparent: \"{rel}/ios_dark.png\"",
+            f"  image_path_ios_tinted_grayscale: \"{rel}/ios_tinted.png\"",
+            "  adaptive_icon_foreground_inset: 0  # layers are already drawn on the 108dp canvas",
             f"  adaptive_icon_foreground: \"{rel}/android_foreground.png\"",
             (f"  adaptive_icon_background: \"{a.bg}\"" if a.bg.startswith("#") else f"  adaptive_icon_background: \"{rel}/android_background.png\""),
         ]
@@ -238,6 +391,45 @@ def cmd_export(a: argparse.Namespace) -> int:
     for p in problems:
         print(f"FAIL: {p}", file=sys.stderr)
     print(f"ICON export {'fail' if problems else 'ok'}")
+    return 1 if problems else 0
+
+
+def cmd_verify(a: argparse.Namespace) -> int:
+    """Check what flutter_launcher_icons generated in the app."""
+    import json
+    import re
+
+    root = Path(a.app)
+    problems: list[str] = []
+    iconset = root / "ios/Runner/Assets.xcassets/AppIcon.appiconset"
+    contents = iconset / "Contents.json"
+    if contents.exists():
+        images = json.loads(contents.read_text()).get("images", [])
+        plain = [i["filename"] for i in images if i.get("filename") and not i.get("appearances")]
+        variants = [i["appearances"][0].get("value") for i in images if i.get("appearances")]
+        for f in sorted(set(plain)):
+            p = iconset / f
+            if not p.exists():
+                problems.append(f"iOS: {f} listed in Contents.json but missing.")
+            elif Image.open(p).mode in ("RGBA", "LA", "P") and Image.open(p).convert("RGBA").getchannel("A").getextrema()[0] < 255:
+                problems.append(f"iOS: {f} has transparency; App Store Connect rejects it (set remove_alpha_ios: true).")
+        print(f"iOS: {len(set(plain))} icon files checked; appearances: {sorted(set(variants)) or 'none (dark/tinted derived by iOS)'}")
+    else:
+        problems.append(f"iOS: {contents} not found.")
+    xml = root / f"android/app/src/main/res/mipmap-anydpi-v26/{a.android_name}.xml"
+    if xml.exists():
+        text = xml.read_text()
+        insets = re.findall(r'android:inset="([\d.]+)%"', text)
+        if any(float(v) != 0 for v in insets):
+            problems.append(f"Android: {xml.name} insets the layers by {insets}%: the symbol shrinks; set adaptive_icon_foreground_inset: 0.")
+        if a.mono and "<monochrome>" not in text:
+            problems.append(f"Android: {xml.name} has no <monochrome> layer: no themed icon.")
+        print(f"Android: {xml.name} found (monochrome: {'yes' if '<monochrome>' in text else 'no'})")
+    else:
+        problems.append(f"Android: {xml} not found (adaptive icon not generated).")
+    for p in problems:
+        print(f"FAIL: {p}", file=sys.stderr)
+    print(f"ICON verify {'fail' if problems else 'ok'}")
     return 1 if problems else 0
 
 
@@ -346,6 +538,13 @@ def main() -> int:
             s.add_argument("--out", default="build/app_icon/sheet.png")
         else:
             s.add_argument("--out", default="assets/icon")
+    b = sub.add_parser("board", help="finalists side by side for the user")
+    b.add_argument("icons", nargs="+")
+    b.add_argument("--out", default="build/app_icon/board.png")
+    v = sub.add_parser("verify", help="check flutter_launcher_icons output in the app")
+    v.add_argument("--app", default=".")
+    v.add_argument("--android-name", default="launcher_icon")
+    v.add_argument("--mono", action="store_true", help="a themed layer is expected")
     g = sub.add_parser("glyph", help="letters from a font file as an SVG path")
     g.add_argument("--font", required=True, help="TTF/OTF; check its licence allows logo use (OFL does)")
     g.add_argument("--text", required=True, help="one or two characters")
@@ -367,7 +566,7 @@ def main() -> int:
     t.add_argument("--threshold", type=int, default=128, help="--bw luminance cut")
     t.add_argument("--speckle", type=int, default=8, help="drop specks smaller than this (px)")
     a = p.parse_args()
-    return {"sheet": cmd_sheet, "export": cmd_export, "glyph": cmd_glyph, "trace": cmd_trace}[a.cmd](a)
+    return {"sheet": cmd_sheet, "board": cmd_board, "export": cmd_export, "verify": cmd_verify, "glyph": cmd_glyph, "trace": cmd_trace}[a.cmd](a)
 
 
 if __name__ == "__main__":
