@@ -146,7 +146,7 @@ const List<String> requiredTemplatePaths = <String>[
 /// - standard app tools: `fverify`, `ftest` (with the machine-wide queue
 ///   helper `fqueue`, sourced by both, and the commit guard `fguard`), `fgen`, `fstr`, `fl10n`, `farb`;
 /// - included advisory/optional tools: `fanal`, repaired `fimp`, advisory
-///   `fdead`, `fcheck`, explicit `sync_skills`.
+///   `fdead`, `fcheck`, dry-run-first `fclean`, explicit `sync_skills`.
 ///
 /// Template-maintenance tooling (`verify_template.sh`, `tools/test_template.py`)
 /// and personal automation (moved to the template repository's
@@ -167,6 +167,7 @@ const List<String> shippedScripts = <String>[
   'scripts/fimp.sh',
   'scripts/fdead.sh',
   'scripts/fcheck.sh',
+  'scripts/fclean.sh',
   'scripts/fmap.sh',
   'scripts/sync_skills.sh',
 ];
@@ -175,6 +176,7 @@ const List<String> shippedScripts = <String>[
 const List<String> shippedScriptAssets = <String>[
   'scripts/fimp.py',
   'scripts/farb.py',
+  'scripts/fclean.py',
   'scripts/render_feature.py',
   'scripts/fwire.py',
   'scripts/feature_templates/barrel.dart.tpl',

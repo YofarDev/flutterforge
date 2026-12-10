@@ -20,6 +20,7 @@ Included in generated apps; scans are advisory and replace neither verification 
 | `./scripts/fimp.sh`, then `--apply` | Repair broken imports. | Preview writes nothing: review it first. Apply keeps its edits even if it then fails. |
 | `./scripts/fdead.sh` | Find potentially unreferenced files. | Read-only; cannot prove deletion is safe. |
 | `./scripts/fcheck.sh [package_name]` | Review dependencies or one package's imports. | Read-only; check indirect usage before removing a package. |
+| `./scripts/fclean.sh [app_path...]`, then `--apply` | Disk space is low, or when leaving an app for a while; `--except build` keeps build caches of an app in use. | Dry run lists sizes. Apply removes git-ignored build caches (with the app's Xcode DerivedData), old store renders, `node_modules`/`.venv`, clean idle agent worktrees and merged agent branches (unmerged ones kept), then runs `flutter pub get`. `--xcode-orphans` adds machine-wide DerivedData of deleted projects. |
 | `./scripts/fanal.sh [project_path]` | Gather leads for an audit. | Overwrites `flutter_analysis.md`; heuristic. |
 | `./scripts/sync_skills.sh [--check]` | After editing a canonical skill. | Updates existing project copies; `--user` (user-level copies) only when requested. |
 | `./remove_counter.sh` | Remove the untouched Counter demo from a fresh app, when requested. | Deletes files and rewrites wiring/tests. |
@@ -36,4 +37,6 @@ The FlutterForge template repository intentionally has no `pubspec.yaml`. Its ow
 - `flutter pub add <package>` (never edit pubspec.yaml dependencies manually).
 - Log with the static methods of `AppLogger` (e.g. `AppLogger.info('...', tag: '...')`). `create_project.dart`, the standalone generator CLI, writes to `stdout`/`stderr` instead.
 - The gate never runs code generation. When needed, first run `flutter pub get`, `flutter gen-l10n`, `dart run build_runner build --delete-conflicting-outputs`.
+- Build iOS with `flutter build ios [--simulator]` or `flutter run`. Never pass `-derivedDataPath`, `BUILD_DIR` or `SYMROOT` pointing into the checkout: each one is another multi-GB copy of the app. Simulator install: `xcrun simctl install booted build/ios/iphonesimulator/Runner.app`.
+- After merging an agent's worktree branch, remove it: `git worktree remove <path>` (`--force` if locked), then `git branch -d <branch>`. `./scripts/fclean.sh --only worktrees` lists the ones left behind.
 - Keep `test/architecture_test.dart` green: fix the code, not the checker. When the flutter-architecture skill gains a rule, add it to the checker with a negative test (fixtures: the template's `tools/checker_tests/`).

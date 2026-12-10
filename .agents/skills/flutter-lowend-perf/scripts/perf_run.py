@@ -66,7 +66,6 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-IOS_DD = Path("build/perf-ios/dd")
 
 
 def sh(cmd: list[str], check: bool = True, capture: bool = True, **kw) -> subprocess.CompletedProcess:
@@ -189,9 +188,27 @@ def ios_terminate(device: str, bundle: str) -> None:
                 "--pid", str(proc.get("processIdentifier"))], check=False)
 
 
-def ios_app_path(a) -> Path:
+def ios_xcode_args(a) -> list[str]:
+    """Workspace, scheme, configuration and destination shared by build and lookup.
+
+    No custom derived-data path: Xcode's default DerivedData folder for this workspace
+    is reused by every build (flutter's included), so the app is never built
+    into a second copy inside the checkout.
+    """
+    scheme = a.flavor or "Runner"
     config = f"Profile-{a.flavor}" if a.flavor else "Profile"
-    return IOS_DD / f"Build/Products/{config}-iphoneos/Runner.app"
+    return ["-workspace", "Runner.xcworkspace", "-scheme", scheme, "-configuration", config,
+            "-destination", "generic/platform=iOS"]
+
+
+def ios_app_path(a) -> Path:
+    """Runner.app in Xcode's default DerivedData, as Xcode itself reports it."""
+    out = sh(["xcodebuild", *ios_xcode_args(a), "-showBuildSettings", "-json"], cwd="ios").stdout
+    for target in json.loads(out):
+        settings = target.get("buildSettings", {})
+        if settings.get("WRAPPER_NAME", "").endswith(".app"):
+            return Path(settings["BUILT_PRODUCTS_DIR"]) / settings["WRAPPER_NAME"]
+    sys.exit("xcodebuild -showBuildSettings reported no .app target for Runner")
 
 
 def ios_prepare(a, device: str, defines: list[str]) -> Path:
@@ -204,7 +221,6 @@ def ios_prepare(a, device: str, defines: list[str]) -> Path:
     print(f"device {device}: unlocked; user apps running: {', '.join(apps) or 'none'}")
     print("  (close other Flutter apps; keep the phone on the charger only if every take is on the charger)")
 
-    app = ios_app_path(a)
     if not a.no_build:
         flavor = ["--flavor", a.flavor] if a.flavor else []
         cfg = ["flutter", "build", "ios", "--profile", "--config-only", *flavor, f"--target={a.target}", *defines]
@@ -215,12 +231,8 @@ def ios_prepare(a, device: str, defines: list[str]) -> Path:
             settings.append(f"DEVELOPMENT_TEAM={a.team}")
         if not a.keep_entitlements:
             settings.append("CODE_SIGN_ENTITLEMENTS=")
-        scheme = a.flavor or "Runner"
-        config = f"Profile-{a.flavor}" if a.flavor else "Profile"
         log = Path(a.out) / f"{a.tag}.xcodebuild.log"
-        xb = ["xcodebuild", "-workspace", "Runner.xcworkspace", "-scheme", scheme, "-configuration", config,
-              "-destination", "generic/platform=iOS", "-derivedDataPath", str(Path("..") / IOS_DD),
-              "-allowProvisioningUpdates", *settings, "build"]
+        xb = ["xcodebuild", *ios_xcode_args(a), "-allowProvisioningUpdates", *settings, "build"]
         print("xcodebuild:", " ".join(xb), flush=True)
         with log.open("w") as f:
             rc = subprocess.run(xb, cwd="ios", stdout=f, stderr=subprocess.STDOUT).returncode
@@ -229,6 +241,7 @@ def ios_prepare(a, device: str, defines: list[str]) -> Path:
             sys.exit("xcodebuild FAILED (log " + str(log) + "):\n  " + "\n  ".join(errs[:8]) +
                      "\nSigning errors: pass --team <id> of a team with a development certificate on this Mac.")
 
+    app = ios_app_path(a)
     if not app.exists():
         sys.exit(f"no app at {app}")
     bundle = sh(["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleIdentifier", str(app / "Info.plist")]).stdout.strip()

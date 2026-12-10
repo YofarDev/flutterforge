@@ -770,6 +770,32 @@ class TestFeatureRenderer(unittest.TestCase):
             self.assertFalse((root / "first.dart").exists())
 
 
+class TestNoCheckoutDerivedData(unittest.TestCase):
+    """No shipped code builds iOS into a second folder inside the app checkout.
+
+    A `-derivedDataPath` (or BUILD_DIR/SYMROOT) under the app duplicates the
+    multi-GB iOS build that Flutter and Xcode's shared DerivedData already
+    hold. Markdown may mention the flag (AGENTS.md forbids it); code may not.
+    """
+
+    CODE_SUFFIXES = {".py", ".sh", ".js", ".ts", ".dart", ".rb"}
+    ROOTS = (".agents/skills", "scripts", "templates")
+    EXEMPT = ("asc-",)  # vendored asc skills: asc keeps its cache outside the checkout
+
+    def test_no_shipped_code_passes_derived_data_path(self) -> None:
+        offenders = []
+        for top in self.ROOTS:
+            for path in (REPO_ROOT / top).rglob("*"):
+                rel = path.relative_to(REPO_ROOT)
+                if path.suffix not in self.CODE_SUFFIXES or "__pycache__" in rel.parts:
+                    continue
+                if any(part.startswith(self.EXEMPT) for part in rel.parts[2:3]):
+                    continue
+                if "-derivedDataPath" in path.read_text(encoding="utf-8", errors="replace"):
+                    offenders.append(str(rel))
+        self.assertEqual(offenders, [], msg="build iOS without -derivedDataPath (see AGENTS.md)")
+
+
 class TestShellContract(unittest.TestCase):
     """The documented shell contract (docs/compatibility.md) is enforced.
 
@@ -1586,6 +1612,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "fimp.sh",
         "fdead.sh",
         "fcheck.sh",
+        "fclean.sh",
         "fmap.sh",
         "ftest.sh",
         "fqueue.sh",
@@ -1593,6 +1620,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "sync_skills.sh",
         "fimp.py",
         "farb.py",
+        "fclean.py",
         "render_feature.py",
         "fwire.py",
         "feature_templates",

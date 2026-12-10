@@ -75,7 +75,7 @@ lib/
 ## CLI Tools
 
 The following utility scripts are included in this app. Run them from the app
-root. Bash and Flutter/Dart must be on `PATH`; `fgen`, `fstr`, `fl10n`, `farb`, `fimp`,
+root. Bash and Flutter/Dart must be on `PATH`; `fgen`, `fstr`, `fl10n`, `farb`, `fimp`, `fclean`,
 and `remove_counter.sh` also require [uv](https://docs.astral.sh/uv/).
 
 | Script | Purpose |
@@ -92,14 +92,15 @@ and `remove_counter.sh` also require [uv](https://docs.astral.sh/uv/).
 | `./scripts/fdead.sh` | **Potentially Unreferenced Files** (advisory only): reports files whose basename appears in no import/export/part statement. Never deletes anything — the textual scan cannot prove deletion is safe (conditional directives, custom entry points, and filename collisions can affect findings), so review every finding manually. |
 | `./scripts/fimp.sh` / `./scripts/fimp.sh --apply` | **Fix Imports** (preview-first): with no flags, displays proposed repairs and writes nothing; `--apply` repairs unambiguous broken imports, then re-runs analysis and reports failure without rollback. Never repairs a `lib/` import into `test/`, and never gives a test helper a `package:` URI. |
 | `./scripts/fcheck.sh [package_name]` | **Dependency Inventory** (review aid): compares dependencies with direct imports, or lists imports of one package. Results do not establish that a dependency is removable; inspect exports, indirect usage, code generation, assets and platform channels. |
+| `./scripts/fclean.sh [app_path...] [--apply] [--only cats] [--except cats] [--idle-hours N] [--xcode-orphans] [--no-pub-get]` | **Reclaim Disk Space** (dry run first): lists, with sizes, what it would remove from this app (or the apps given) in four categories, and removes it only with `--apply`. `build`: `build/`, `.dart_tool/`, `android/.gradle`, `android/.kotlin`, Python and coverage caches, and the Xcode DerivedData folders whose recorded workspace is this app. `renders`: `assets/appstore/<version>/` for every version except the pubspec one (else the newest; `out_dir` of `store_shots.yaml` is honoured), `assets/appstore/promo/screens`, `ux-audit/screens`, `graphify-out`. `deps`: `node_modules/`, `.venv/`. `worktrees`: linked worktrees of the app that live inside it (agent worktrees under `.claude/worktrees/`) or in an agent folder (`../_worktrees/`, `~/.zcode-executor/worktrees/`, extra ones in `FCLEAN_AGENT_ROOTS`), with no uncommitted or untracked change and no checkout or commit for `--idle-hours` (default 3), plus DerivedData of worktrees that no longer exist; a removed worktree's branch and any `worktree-*` / `task/*` branch without a worktree are deleted only when merged into the app's HEAD (`git branch -d`), so no commit is lost. `--xcode-orphans` adds a machine-wide section (also outside an app): every DerivedData folder whose recorded workspace no longer exists. A path is removed only when git ignores it and it holds no tracked file (outside git, only `build/` and `.dart_tool/`); symlinks are never followed. After removing `.dart_tool/` it runs `flutter pub get` (skip with `--no-pub-get`); the next build, test run and architecture check are slower once. The commit guard's verified state lives in `.git` and survives. Exit 1 if a removal failed, 2 on usage errors. |
 | `./scripts/sync_skills.sh [--check] [--user]` | **Sync Skills**: Copies every file of each canonical skill in `.agents/skills` (Markdown, helper scripts, permission bits) into matching skill directories in existing `.codex/skills/` targets. A target skill directory that is a symlink into another checkout's canonical `.agents/skills/` is never written. Missing target/skill directories are skipped and extras are retained. `--check` writes nothing and exits nonzero on drift. `--user` also targets existing `~/.agents/skills/` and `~/.claude/skills/` copies; use when user-level synchronization is requested. |
 | `./remove_counter.sh` | **Remove Counter Demo**: Deletes the Counter feature and rewrites its demo wiring/tests. For freshly generated apps with the untouched example; see [Removing Example Code](#removing-example-code). |
 
 The read-only scans (`fmap`, `fl10n`, `farb`, `fdead`, `fcheck`, import preview, and skill drift
 check) require judgment before acting on their output. `fanal` writes a report;
-`fgen`, `fstr`, import apply, skill sync, and Counter removal modify files.
+`fgen`, `fstr`, import apply, skill sync, `fclean --apply`, and Counter removal modify files.
 
-`scripts/fimp.py`, `scripts/render_feature.py`, and `scripts/feature_templates/`
+`scripts/fimp.py`, `scripts/farb.py`, `scripts/fclean.py`, `scripts/render_feature.py`, and `scripts/feature_templates/`
 are supporting assets used by the shell entry points. FlutterForge's
 `scripts/verify_template.sh`, `tools/test_template.py`, and `personal_tools/`
 are template-maintenance tools and are not shipped into this app.

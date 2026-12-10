@@ -128,6 +128,16 @@ else
   exit 1
 fi
 
+# -- 3e. Disk cleanup tool unit tests (scripts/fclean.py; temp git repos) ------
+step "Disk cleanup tool unit tests (tools/test_fclean.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \
+       pytest -q -p no:cacheprovider tools/test_fclean.py ); then
+  ok "fclean tests passed"
+else
+  fail "fclean tests failed."
+  exit 1
+fi
+
 # -- 4. Run the harness ---------------------------------------------------------
 if [ "$FULL" = true ]; then
   if [ -z "$ARTIFACTS_DIR" ]; then
