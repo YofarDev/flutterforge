@@ -3222,6 +3222,169 @@ class TestRemoveCounterHarmless(unittest.TestCase):
 # ----------------------------------------------------------------------------------
 
 
+# ----------------------------------------------------------------------------------
+# Skill drift: app-facing skills must name things that exist (docs/maintaining.md)
+# ----------------------------------------------------------------------------------
+
+DRIFT_SKILLS = ("flutter-architecture", "flutter-testing")
+# Paths the skills name on purpose although the template does not contain them.
+ILLUSTRATIVE_PATHS = {
+    "lib/app_state/",  # created by an app once it has app-wide state
+    "lib/shared/",  # example of a folder the checker treats as core
+    "lib/utils/",  # same
+}
+# Backticked class names that are examples, or API the template does not use.
+ILLUSTRATIVE_CLASSES = {"BlocListener", "MultiBlocListener", "MockCubit", "StreamController"}
+COMPILE_MARKER = "<!-- compile -->"
+
+
+def skill_markdown(root: Path) -> list[Path]:
+    return sorted(
+        path
+        for skill in DRIFT_SKILLS
+        for path in (root / ".agents" / "skills" / skill).rglob("*.md")
+    )
+
+
+def inline_spans(text: str) -> list[tuple[int, str]]:
+    """(line number, content) of each backticked span outside fenced blocks."""
+    prose, fenced = [], False
+    for line in text.split("\n"):
+        is_fence = line.lstrip().startswith("```")
+        prose.append("" if fenced or is_fence else line)
+        fenced ^= is_fence
+    joined = "\n".join(prose)
+    # A span may wrap onto the next line, but never across a blank one.
+    return [
+        (joined.count("\n", 0, match.start()) + 1, match.group(1))
+        for match in re.finditer(r"`((?:[^`\n]|\n(?![ \t]*\n))+)`", joined)
+    ]
+
+
+def missing_skill_paths(root: Path) -> list[str]:
+    """`file:line: path` for each backticked repo path that does not exist."""
+    misses = []
+    for source in skill_markdown(root):
+        for line, span in inline_spans(source.read_text()):
+            for token in span.split():
+                token = token.removeprefix("./")
+                if not token.startswith(("lib/", "test/", "scripts/")):
+                    continue
+                if any(mark in token for mark in ("<f>", "<name>", "X", "[feature]", "...")):
+                    continue
+                token = token.rstrip(".,:;)")
+                if token in ILLUSTRATIVE_PATHS:
+                    continue
+                found = any(root.glob(token)) if "*" in token else (root / token).exists()
+                if not found:
+                    misses.append(f"{source.relative_to(root)}:{line}: {token}")
+    return misses
+
+
+def missing_skill_classes(root: Path) -> list[str]:
+    """`file:line: Name` for each backticked class absent from lib/ and test/."""
+    code = "\n".join(
+        path.read_text() for top in ("lib", "test") for path in (root / top).rglob("*.dart")
+    )
+    known = set(re.findall(r"\w+", code))
+    misses = []
+    for source in skill_markdown(root):
+        for line, span in inline_spans(source.read_text()):
+            # `Name`, `Name<T>`, `Name.member()`: PascalCase head only.
+            match = re.fullmatch(r"([A-Z]\w*[a-z]\w*)(?:[<.(].*)?", span, re.DOTALL)
+            if match and match.group(1) not in known | ILLUSTRATIVE_CLASSES:
+                misses.append(f"{source.relative_to(root)}:{line}: {match.group(1)}")
+    return misses
+
+
+def compile_blocks(root: Path) -> list[tuple[str, str]]:
+    """(`file:line`, source) of each Dart block preceded by COMPILE_MARKER."""
+    blocks = []
+    for source in skill_markdown(root):
+        lines = source.read_text().split("\n")
+        for index, line in enumerate(lines):
+            if line.strip() != COMPILE_MARKER:
+                continue
+            where = f"{source.relative_to(root)}:{index + 1}"
+            fence = lines[index + 1] if index + 1 < len(lines) else ""
+            if fence.strip() != "```dart":
+                raise ValueError(f"{where}: {COMPILE_MARKER} must be right before a ```dart fence")
+            indent = len(fence) - len(fence.lstrip())
+            body = []
+            for inner in lines[index + 2 :]:
+                if inner.strip() == "```":
+                    break
+                body.append(inner[indent:])
+            else:
+                raise ValueError(f"{where}: unterminated ```dart fence")
+            blocks.append((where, "\n".join(body) + "\n"))
+    return blocks
+
+
+def analyze_compile_blocks(blocks: list[tuple[str, str]], app: Path, package: str) -> subprocess.CompletedProcess:
+    """`dart analyze` on the blocks, one library each, inside a generated app."""
+    destination = app / "test" / "skill_snippets"
+    destination.mkdir()
+    try:
+        for where, body in blocks:
+            name = re.sub(r"\W+", "_", where).strip("_").lower() + ".dart"
+            body = body.replace("package:my_flutter_app/", f"package:{package}/")
+            (destination / name).write_text(f"// {where}\n{body}")
+        return run_command([REAL_DART, "analyze", "test/skill_snippets"], cwd=app, timeout=SLOW_TIMEOUT)
+    finally:
+        shutil.rmtree(destination)
+
+
+class TestSkillDrift(unittest.TestCase):
+    """The app-facing skills only name paths and classes that exist."""
+
+    def test_backticked_paths_exist(self) -> None:
+        misses = missing_skill_paths(REPO_ROOT)
+        self.assertEqual(misses, [], "skills name missing paths:\n" + "\n".join(misses))
+
+    def test_backticked_classes_exist(self) -> None:
+        misses = missing_skill_classes(REPO_ROOT)
+        self.assertEqual(
+            misses,
+            [],
+            "skills name unknown classes (fix the skill, or add an example name to "
+            "ILLUSTRATIVE_CLASSES):\n" + "\n".join(misses),
+        )
+
+    def test_compile_markers_are_well_formed(self) -> None:
+        compile_blocks(REPO_ROOT)
+
+    def test_checker_reports_drift_with_file_and_line(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_drift_") as raw:
+            root = Path(raw)
+            skill = root / ".agents/skills/flutter-testing"
+            skill.mkdir(parents=True)
+            (root / "lib").mkdir()
+            (root / "lib/real.dart").write_text("class RealCubit {}\n")
+            (root / "scripts").mkdir()
+            (root / "scripts/ok.sh").write_text("")
+            (skill / "SKILL.md").write_text(
+                "`lib/real.dart`, `RealCubit`, `./scripts/ok.sh --fix`, `scripts/*.sh`\n"
+                "`lib/<f>/a.dart` `test/...` `lib/shared/`\n"
+                "```dart\n// `lib/in_fence.dart` `FenceCubit`\n```\n"
+                "Run `./scripts/gone.sh name`, see `lib/gone.dart`,\n"
+                "then `GoneCubit<T>`.\n"
+                "<!-- compile -->\n"
+                "  ```dart\n  int a = 1;\n  ```\n"
+            )
+            name = ".agents/skills/flutter-testing/SKILL.md"
+            self.assertEqual(
+                missing_skill_paths(root),
+                [f"{name}:6: scripts/gone.sh", f"{name}:6: lib/gone.dart"],
+            )
+            self.assertEqual(missing_skill_classes(root), [f"{name}:7: GoneCubit"])
+            self.assertEqual(compile_blocks(root), [(f"{name}:8", "int a = 1;\n")])
+
+            (skill / "SKILL.md").write_text("<!-- compile -->\n\n```dart\n```\n")
+            with self.assertRaisesRegex(ValueError, "SKILL.md:1: .*right before"):
+                compile_blocks(root)
+
+
 class TestGeneratedAppEndToEnd(unittest.TestCase):
     """Real subprocess smoke test: the whole generator workflow with Flutter."""
 
@@ -3335,6 +3498,23 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
             self.assertEqual(result.returncode, 0, msg=fmt(result))
         finally:
             shutil.rmtree(destination)
+
+    def test_12_skill_snippets_compile_in_generated_app(self) -> None:
+        """Marked skill blocks analyze clean; a broken one is caught.
+
+        The two probes keep the mechanism proven while no skill block is marked.
+        """
+        good = (
+            "SKILL.md:probe",
+            "import 'package:my_flutter_app/core/models/failure.dart';\n"
+            "const Failure probe = Failure.unauthorized();\n",
+        )
+        result = analyze_compile_blocks([good, *compile_blocks(REPO_ROOT)], self.app, "smoke_app")
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        broken = ("SKILL.md:broken", "const int probe = missingName;\n")
+        result = analyze_compile_blocks([broken], self.app, "smoke_app")
+        self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+        self.assertIn("missingName", result.stdout)
 
     def test_20_project_rerun_preserves_edits_and_exits_nonzero(self) -> None:
         self.assertEqual(self.create_result.returncode, 0, msg=fmt(self.create_result))
