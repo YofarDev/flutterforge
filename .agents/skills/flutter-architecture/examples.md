@@ -1,7 +1,8 @@
 # Flutter Architecture Examples
 
 Companion to `SKILL.md` (and `reference.md`): routing, and concrete
-before/after corrections for the most common mistakes.
+before/after corrections for the most common mistakes. Widget-only cleanups
+(extracting widgets, rebuild scope) belong to flutter-widget-refactor.
 
 ## Routing with go_router
 
@@ -59,8 +60,8 @@ class MyScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return BlocProvider(
-      create: (_) => myCubitFactory(), // constructor-injected factory
+    return BlocProvider<MyCubit>(
+      create: (BuildContext _) => myCubitFactory(), // constructor-injected factory
       child: Text(context.watch<MyCubit>().state.toString()),
     );
   }
@@ -69,10 +70,11 @@ class MyScreen extends StatelessWidget {
 // CORRECT - provide at the route boundary; the screen is a pure consumer
 GoRoute(
   path: '/myscreen',
-  builder: (_, __) => BlocProvider(
-    create: (_) => getIt<MyCubit>(),
-    child: const MyScreen(),
-  ),
+  builder: (BuildContext context, GoRouterState state) =>
+      BlocProvider<MyCubit>(
+        create: (BuildContext _) => getIt<MyCubit>(),
+        child: const MyScreen(),
+      ),
 )
 ```
 
@@ -80,12 +82,12 @@ GoRoute(
 ```dart
 // WRONG - entire screen rebuilds
 BlocBuilder<ChatsCubit, ChatsState>(
-  builder: (context, state) {
+  builder: (BuildContext context, ChatsState state) {
     return Scaffold(
       appBar: AppBar(title: const Text('Home')),
       body: Column(
-        children: [
-          HeavyStaticWidget(),
+        children: <Widget>[
+          const HeavyStaticWidget(),
           ChatsList(chats: state.chats),
         ],
       ),
@@ -97,44 +99,14 @@ BlocBuilder<ChatsCubit, ChatsState>(
 Scaffold(
   appBar: AppBar(title: const Text('Home')),
   body: Column(
-    children: [
+    children: <Widget>[
       const HeavyStaticWidget(),
       BlocBuilder<ChatsCubit, ChatsState>(
-        builder: (context, state) => ChatsList(chats: state.chats),
+        builder: (BuildContext context, ChatsState state) => ChatsList(chats: state.chats),
       ),
     ],
   ),
 )
-```
-
-### Extract focused widgets instead of helper methods when the piece has a clear standalone role
-```dart
-// OK for tiny local structure, but not a separate concept yet
-class MyScreen extends StatelessWidget {
-  Widget _buildHeader() => const Text('Header');
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(children: [_buildHeader()]);
-  }
-}
-
-// BETTER when the extracted piece has its own clear responsibility
-class MyScreen extends StatelessWidget {
-  const MyScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return const Column(children: [Header()]);
-  }
-}
-
-class Header extends StatelessWidget {
-  const Header({super.key});
-
-  @override
-  Widget build(BuildContext context) => const Text('Header');
-}
 ```
 
 ### Capture `context.read()` before `await`
@@ -147,7 +119,7 @@ Future<void> _doSomething() async {
 
 // CORRECT
 Future<void> _doSomething() async {
-  final cubit = context.read<MyCubit>();
+  final MyCubit cubit = context.read<MyCubit>();
   await someAsyncOperation();
   cubit.doThing();
 }
@@ -167,7 +139,7 @@ import '../bloc/auth_cubit.dart';
 // WRONG - business logic in widget
 class LoginScreen extends StatelessWidget {
   Future<void> _login(String email, String password) async {
-    final response = await http.post(...);
+    final http.Response response = await http.post(...);
   }
 }
 
@@ -178,7 +150,7 @@ class LoginScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return LoginForm(
-      onLogin: (email, password) {
+      onLogin: (String email, String password) {
         context.read<AuthCubit>().login(email, password);
       },
     );

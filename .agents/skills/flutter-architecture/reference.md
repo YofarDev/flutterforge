@@ -3,6 +3,22 @@
 Detail behind `SKILL.md`. Read the section you need; the core rules are in
 `SKILL.md`, routing and before/after corrections in `examples.md`.
 
+| Section | Read when |
+| --- | --- |
+| Modularity Beyond Folders | deciding between a feature, `core/` or a package |
+| Cubit Sizing | splitting or merging cubits |
+| Cubit vs BLoC | a flow needs debounce, cancellation or explicit events |
+| Listener Pattern | adding navigation or snackbars on state changes |
+| Repository Pattern | writing a repository or its error-mapping tests |
+| Async Lifecycle in Cubits | stale results, writes, resets, subscriptions, `close()` |
+| Scaffolding Proportional to Complexity | choosing `fgen` flags, or removing a forwarding service |
+| Singleton vs Factory | registering anything in DI |
+| Service → UI Communication | a service must trigger UI changes |
+| Anti-Patterns | reviewing a change |
+| File Cohesion | tempted to split a long file |
+| Executable Rules vs Review Guidance | the architecture test failed, or you add a rule |
+| Minimum Architecture Tests | pointer to the flutter-testing skill |
+
 ## Modularity Beyond Folders
 
 Start with feature folders inside one app package. Extract a feature into a Dart/Flutter package only when it has a stable public API, meaningful independent tests, or needs to be reused across apps.
@@ -57,9 +73,9 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
 // ✅ A single BlocListener is fine; when you have several, flatten them with
 //    MultiBlocListener — never nest BlocListeners
 MultiBlocListener(
-  listeners: [
+  listeners: <SingleChildWidget>[
     BlocListener<AuthCubit, AuthState>(
-      listener: (context, state) => state.whenOrNull(
+      listener: (BuildContext context, AuthState state) => state.whenOrNull(
         authenticated: (_) => context.push('/home'),
         failure: (failure) => showErrorSnackBar(
           context,
@@ -69,8 +85,11 @@ MultiBlocListener(
       ),
     ),
     BlocListener<SettingsCubit, SettingsState>(
-      listenWhen: (prev, curr) => prev.theme != curr.theme,
-      listener: (context, state) { /* side effect */ },
+      listenWhen: (SettingsState prev, SettingsState curr) =>
+          prev.theme != curr.theme,
+      listener: (BuildContext context, SettingsState state) {
+        /* side effect */
+      },
     ),
   ],
   child: Scaffold(...),
@@ -85,9 +104,9 @@ abstract class IAuthRepository {
   Future<Either<Failure, User>> login(String email, String password);
 }
 
-// data/repositories/auth_repository_impl.dart — implementation
-class AuthRepositoryImpl implements IAuthRepository {
-  AuthRepositoryImpl(this._api);
+// data/repositories/auth_repository_impl.dart — implementation (class name has no Impl suffix, as fgen generates)
+class AuthRepository implements IAuthRepository {
+  AuthRepository(this._api);
 
   final AuthApi _api;
 
@@ -115,6 +134,8 @@ class AuthRepositoryImpl implements IAuthRepository {
   }
 
   Failure _mapApiException(ApiException e) => switch (e) {
+    // Login only: an unknown account reads as bad credentials so the API
+    // does not reveal which emails exist. Elsewhere 404 is its own failure.
     ApiNotFoundException() => const Failure.unauthorized(),
     ApiAuthException() => const Failure.unauthorized(),
     _ => Failure.serverError(message: e.message), // diagnostic; logged only
@@ -125,8 +146,8 @@ class AuthRepositoryImpl implements IAuthRepository {
 **The repository error boundary is exhaustive by construction.** The known-type `catch` maps only the errors the repository deliberately classifies; the bare `catch` guarantees every other exception (timeout, malformed DTO, unexpected) becomes a typed `Failure` instead of escaping. Example tests:
 
 ```dart
-// test/features/auth/data/repositories/auth_repository_impl_test.dart
-group('AuthRepositoryImpl.login error mapping', () {
+// test/features/auth/data/repositories/auth_repository_test.dart
+group('AuthRepository.login error mapping', () {
   test('a known API error maps to its specific failure variant', () async {
     when(() => api.login(
       email: any(named: 'email'),
@@ -194,7 +215,7 @@ Reads use **latest-request-wins** via the `LatestRequestWins` mixin (`core/bloc/
 `fgen` generates a **lean** feature by default: freezed domain model (no JSON serialization), repository interface, placeholder data source (the external-I/O seam — it returns the domain model directly and is not a transport schema), repository implementation with typed failures, a cubit depending on the repository interface, union state, one screen, and tests. Add optional layers only when their criteria hold:
 
 - **`--with-dto`**: add a transport DTO when a *real* external representation exists (API payload, cache schema) that differs from the domain model.
-- **`--with-service`**: add a domain service when two or more cubits share rules, or the cubit accumulates coordination logic. The placeholder must grow real rules or be **removed** — a forwarding service is not mandatory architecture (compare `CounterService`, which owns real step/bounds behavior; `HomeCubit` correctly talks to `IHomeRepository` directly).
+- **`--with-service`**: add a domain service when two or more cubits share rules, or the cubit accumulates coordination logic. The placeholder must grow real rules or be **removed** — a forwarding service is not mandatory architecture (compare `CounterService`, which owns real step/bounds behavior, while the Counter demo is present; `HomeCubit` correctly talks to `IHomeRepository` directly).
 
 `fgen` also generates the feature module (`<f>_module.dart`: registrations + routes), the public barrel and a flow test, and wires the module at the `// fgen:` markers in `service_locator.dart`, `app_router.dart`, `route_constants.dart` and the DI smoke test. Then replace the placeholder data source and run `./scripts/fverify.sh --fix`.
 
@@ -227,7 +248,8 @@ For event-like signals, the service can expose a stream and the cubit subscribes
 // dispose), never a consumer cubit. The service is shared: a cubit closing
 // it would cut the stream for every other subscriber.
 class AvatarAnimationService {
-  final _controller = StreamController<AvatarAnimation>.broadcast();
+  final StreamController<AvatarAnimation> _controller =
+      StreamController<AvatarAnimation>.broadcast();
 
   Stream<AvatarAnimation> get animations => _controller.stream;
 
@@ -239,13 +261,18 @@ class AvatarAnimationService {
   Future<void> dispose() => _controller.close();
 }
 
+// Flat interactive state (no load lifecycle), so copyWith, not a union:
+// @freezed abstract class AvatarState with _$AvatarState {
+//   const factory AvatarState({AvatarAnimation? currentAnimation}) = _AvatarState;
+// }
+
 // Cubit subscribes — dependency flows inward. The cubit owns ONLY its
 // subscription, never the shared service.
 class AvatarCubit extends Cubit<AvatarState> {
   final AvatarAnimationService _animationService;
   late final StreamSubscription<AvatarAnimation> _sub;
 
-  AvatarCubit(this._animationService) : super(const AvatarState.initial()) {
+  AvatarCubit(this._animationService) : super(const AvatarState()) {
     _sub = _animationService.animations.listen(_onAnimation);
   }
 
@@ -284,22 +311,25 @@ Use broadcast streams for ephemeral events such as animations, toasts, or one-of
 
 ## Anti-Patterns (Never Do)
 
-| ❌ Wrong | ✅ Fix |
-|---------|-------|
-| Navigate in `build()` | Use `BlocListener` |
-| Nested `BlocListener`s | Flatten several listeners with `MultiBlocListener` (a single `BlocListener` is fine) |
-| Services instantiated in widgets | Inject via `get_it` |
-| Cross-feature imports into internals | Depend on a public contract, shared module/package, or `core/` infrastructure |
-| Helper methods in widgets (`_buildX()`) | Extract only when the piece has a clear, standalone name and purpose; otherwise a small local helper is fine |
-| Splitting a file just to reduce line count | Only extract when the piece has a clear, standalone name and purpose — a 600-line cubit handling one coherent feature is better than three 150-line cubits that depend on each other |
-| `BlocBuilder` wrapping entire `Scaffold` | Wrap only the widget that needs state |
-| Manual cubit construction in composition roots | Resolve via `getIt<MyCubit>()`; keep registrations in `service_locator.dart` or the feature's module |
-| Cubit depending on another cubit | Extract shared logic to domain service |
-| `context.read` after `await` | Capture reference before the `await` |
-| `try/catch` returning `null` | Return `Either<Failure, T>` |
-| Catch-all `Failure.serverError(message: e.toString())` | Classify known exceptions to specific variants and log once at the boundary via `mapExceptionToFailure`; never surface `e.toString()` in the UI |
-| Service holding a cubit ref (even via interface) | Publish domain events or durable domain state; cubit subscribes/reads |
-| Everything shared goes in `core/` | Keep `core/` for infrastructure; extract stable shared business logic into a dedicated module/package |
+**Test** = `test/architecture_test.dart` fails on it; **Review** = only a
+reader catches it. **Judgment** rows are not hard rules.
+
+| ❌ Wrong | ✅ Fix | Caught by |
+|---------|-------|-----------|
+| Navigate in `build()` | Use `BlocListener` | Review |
+| Nested `BlocListener`s | Flatten several listeners with `MultiBlocListener` | Review |
+| Services instantiated in widgets | Inject through the constructor, resolved in a composition root | Review |
+| Cross-feature imports into internals | Import the other feature's barrel | Test |
+| Helper methods in widgets (`_buildX()`) | Extract a widget when the piece has a clear, standalone name; a small local helper is fine | Judgment |
+| Splitting a file to reduce line count | Split by reason to change (File Cohesion) | Judgment |
+| `BlocBuilder` wrapping entire `Scaffold` | Wrap only the widget that needs state | Review |
+| `getIt` or `register*` outside composition roots/modules | Resolve via `getIt<MyCubit>()` in a route builder; register in `service_locator.dart` or the module | Test |
+| Cubit stored as a field of a cubit or service | Extract shared logic to a domain service | Test |
+| Cubit reached through an interface or callback | Same: a domain service both depend on | Review |
+| `context.read` after `await` | Capture the reference before the `await` | Review (`use_build_context_synchronously` catches some) |
+| `try/catch` returning `null` | Return `Either<Failure, T>` | Review |
+| Catch-all `Failure.serverError(message: e.toString())` | Classify known exceptions, then `mapExceptionToFailure`; never show `e.toString()` | Review |
+| Everything shared goes in `core/` | Keep `core/` for infrastructure; shared business logic gets its own feature or package | Review |
 
 ## File Cohesion — When to Split
 
@@ -334,7 +364,7 @@ Signs a file does **not** need splitting:
 `test/architecture_test.dart` uses an analyzer-based checker (`test/support/architecture_checker.dart`) that **fails closed** on resolution errors and enforces, on statically-visible imports and declarations:
 
 - dependencies flow inward (`presentation → domain ← data`)
-- domain purity (domain imports nothing from data/presentation, and no Flutter UI library, `dart:ui`, `flutter_bloc`/`bloc` or `go_router`)
+- domain purity (domain imports nothing from data/presentation, and no Flutter UI library, `dart:ui`, `flutter_bloc`/`bloc` or `go_router`, nor the app's l10n, router, DI, theme or logger)
 - domain purity through re-export chains: importing a local barrel that re-exports a forbidden dependency (a Flutter UI library, l10n, router, DI, theme, logger, or data/presentation internals) is forbidden too — even when a `show` clause narrows the symbols. Reached generated libraries and all conditional branches are traversed; generated declarations remain exempt from standalone rules. Scoped to app-local re-export chains ending in known forbidden targets; third-party package internals are not audited exhaustively.
 - cross-feature access via a feature's public barrel only (barrels re-export nothing internal)
 - acyclic feature dependencies (`feature-dependency-cycle`), including public-barrel and conditional import/export edges
@@ -351,8 +381,7 @@ Signs a file does **not** need splitting:
 
 ## Minimum Architecture Tests
 
-- one flow test per feature (`test/features/<f>/<f>_flow_test.dart`): real module registrations and route over a fake data source cover wiring; no "provides X" tests
-- repository, cubit and screen tests only where real mapping, failure translation, rules or interaction logic exists (no forwarding tests; domain services are never mocked)
-- a DI smoke test for new registrations or `registerFactoryParam` flows
-- tests never wait on the clock and leave no global state behind (full runs share an isolate); see the flutter-testing skill
-- architecture boundary tests (`test/architecture_test.dart`) stay green — extend them when you add a rule from this skill
+Which tests a feature needs, and how to fake its dependencies, is defined in
+the flutter-testing skill. The one rule owned here: keep
+`test/architecture_test.dart` green, and extend it with a negative test when
+you add a rule from this skill.

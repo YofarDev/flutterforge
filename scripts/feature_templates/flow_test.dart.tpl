@@ -33,7 +33,8 @@ Future<{{DATA_SOURCE_RETURN_TYPE}}> _timeout() async =>
 ///
 /// This is the feature's only generated test. Add repository, cubit or
 /// screen tests when real mapping, rules or interaction logic lands — see
-/// test/README.md for what each kind covers.
+/// the flutter-testing skill (.agents/skills/flutter-testing/SKILL.md) for
+/// what each kind covers.
 void main() {
   final AppLocalizations en = lookupAppLocalizations(const Locale('en'));
 

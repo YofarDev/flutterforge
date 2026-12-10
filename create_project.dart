@@ -142,7 +142,7 @@ const List<String> requiredTemplatePaths = <String>[
 /// to the template's `scripts/` directory does NOT automatically ship — it
 /// must be added here.
 ///
-/// Categories (see README.md "Shipped tooling"):
+/// Categories (see docs/maintaining.md "Shipped tooling"):
 /// - standard app tools: `fverify`, `ftest` (with the machine-wide queue
 ///   helper `fqueue`, sourced by both, and the commit guard `fguard`), `fgen`, `fstr`, `fl10n`, `farb`;
 /// - included advisory/optional tools: `fanal`, repaired `fimp`, advisory

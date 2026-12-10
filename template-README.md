@@ -35,18 +35,25 @@ Dependencies flow inward only: `presentation → domain ← data`.
 
 ## Project Structure
 
+`./scripts/fmap.sh` prints the live map (one line per feature). The layout:
+
 ```text
 lib/
 ├── main.dart              # bootstrap (await setupServiceLocator()) + runApp — no other wiring
-├── app.dart               # MaterialApp.router configuration
-├── core/
+├── app.dart               # MaterialApp.router + app-scoped providers
+├── app_state/             # (optional) state shared by several features: wallet, session…
+├── core/                  # infrastructure only — never business logic
+│   ├── bloc/              # LatestRequestWins (latest-request-wins reads)
 │   ├── di/
 │   │   └── service_locator.dart   # App-wide registrations + one call per feature module
+│   ├── errors/            # exception_mapper.dart (unknown exception → Failure)
+│   ├── l10n/              # ARB files, delegates, localizeFailure
+│   ├── models/            # Shared models (Failure)
 │   ├── router/
 │   │   ├── app_router.dart
 │   │   └── route_constants.dart
-│   ├── models/            # Shared domain models only (freezed)
-│   └── utils/
+│   ├── theme/
+│   └── utils/             # logger.dart (AppLogger)
 └── features/
     └── [feature_name]/
         ├── [feature_name].dart          # public barrel (the only cross-feature import)
@@ -171,16 +178,20 @@ Layout is proportional to complexity:
   external-I/O seam; it returns the domain model directly and does NOT
   represent a real transport schema), repository implementation with typed
   results and the exception mapper, cubit depending on the repository
-  interface, union state, a single screen widget, and repository/cubit/screen
-  tests.
+  interface, union state, a single screen widget, and one flow test (the
+  module's real wiring and route over a scripted fake data source).
 - **`--with-dto`** — additionally generates the transport DTO (with JSON
-  serialization), the DTO→domain conversion, and DTO mapping tests. Use it
+  serialization), the DTO→domain conversion, and a DTO mapping test. Use it
   when a real transport representation exists (API payloads, cache schemas).
 - **`--with-service`** — additionally inserts a placeholder domain service
-  between the cubit and the repository, with tests. The placeholder must gain
-  actual rules/coordination or be removed — a forwarding service is NOT
-  mandatory architecture (compare `CounterService`, which owns real step and
-  bounds behavior).
+  between the cubit and the repository (no tests: it only forwards). The
+  placeholder must gain actual rules/coordination, with tests for them, or be
+  removed — a forwarding service is NOT mandatory architecture (compare
+  `CounterService`, which owns real step and bounds behavior, until the
+  Counter demo is removed).
+
+Add repository, cubit or screen tests when real mapping, rules or interaction
+logic lands; the flutter-testing skill says which.
 
 Generation contract:
 

@@ -1,71 +1,113 @@
 ---
 name: "flutter-testing"
-description: "Use when writing tests for Flutter projects, including unit tests, widget tests, bloc tests, or when the user asks how to test specific components (cubits, repositories, screens, domain services). Triggers include: 'write tests for this', 'add unit tests', 'test my cubit', 'test my repository', 'write widget tests', 'improve test coverage', 'write a bloc_test', 'mock this dependency', 'add golden tests', 'how do I test X in Flutter', 'how should I test navigation', 'how do I test a freezed state', 'should I use mockito or mocktail', 'test my domain service'. Always use alongside flutter-architecture when writing tests for existing features."
+description: "Test conventions for Flutter apps built from the FlutterForge template: what to test per layer (repository, cubit, screen, domain service, app state, feature flow, DI smoke), what not to test, where fakes live, the Completer-based async-lifecycle pattern, and the ftest/fverify workflow. Use whenever writing, fixing or reviewing Flutter tests, or deciding whether something needs one, even if the user just says 'add coverage' or 'test this'. Pair with flutter-architecture for repository and async-lifecycle rules."
 ---
 
 # Flutter Testing
 
-Read `flutter-architecture` first: tests mirror its boundaries and lifecycles.
-`test/` mirrors `lib/`. Snippets (mocktail, `blocTest`, repository, widget,
-golden): [mocktail-cheatsheet.md](mocktail-cheatsheet.md). Full patterns:
-`test/README.md`.
+The single source for this project's test conventions (`test/README.md` only
+points here). Written for FlutterForge apps (`.flutterforge.json` at the
+root); if a file named below is missing, say so rather than inventing it. `test/` mirrors `lib/`. For the code under test, read only the
+flutter-architecture sections you need: reference.md → Repository Pattern
+(error mapping) and → Async Lifecycle in Cubits (ordering, reset, close).
 
 ## What to write
 
-| Kind | Where | Covers |
-| --- | --- | --- |
-| Architecture gate | `architecture_test.dart` | Layering rules (one test; keep it green) |
-| DI smoke | `core/di/service_locator_test.dart` | Every registration resolves; cubit factories return fresh instances |
-| Repository | `features/<f>/data/repositories/` | Mapped values, and exceptions/malformed payloads becoming a typed `Failure` |
-| Cubit | `features/<f>/presentation/bloc/` | The state transitions this cubit owns (success, failure, its own rules) |
-| Screen | `features/<f>/presentation/screens/` | What each state renders, and user actions |
-| Flow | `features/<f>/<f>_flow_test.dart` | The module's real registrations and route over a fake data source |
-| Shared mechanism | `core/` | Tested once where defined (exception mapper, `LatestRequestWins`, `localizeFailure`) |
+| Kind | Where | Write it when | Covers |
+| --- | --- | --- | --- |
+| Flow | `features/<f>/<f>_flow_test.dart` | Always (`fgen` writes it) | The module's real registrations and route over a scripted fake data source |
+| DI smoke | `core/di/service_locator_test.dart` | Every registration (`fgen` adds its line) | Each type resolves; cubit factories return fresh instances |
+| Repository | `features/<f>/data/repositories/` | Real mapping or error classification | Mapped values; known errors, timeouts and malformed payloads becoming a typed `Failure` |
+| Data source | `features/<f>/data/datasources/` | It parses, builds queries or decodes | Against a fake HTTP client or in-memory store, never the network |
+| Domain service | `features/<f>/domain/services/` | It exists (a service with no rules should be deleted) | Every rule and its edges, with real models, no mocks |
+| Cubit | `features/<f>/presentation/bloc/` | Branching, validation, ordering, retries, fallbacks or several sources | The transitions this cubit owns |
+| App state | `app_state/` | Same bar as a cubit | Same as a cubit; fake the repositories/services it reads |
+| Screen | `features/<f>/presentation/screens/` | A state renders non-trivially, or a user action does something | What each state renders; what each action calls |
+| Shared mechanism | `core/` | Once, where defined | Exception mapper, `LatestRequestWins`, `localizeFailure` |
 
-Repository, cubit and screen tests are added only when real mapping, rules or
-interaction logic lands; for scaffolded/forwarding code the one flow test is
-enough.
+A cubit that only maps loading → repository → loaded/failure is forwarding
+code: the flow test already covers it.
 
 Do not write: tests of framework or config (theme brightness, "uses
-Material 3"); tests that a widget or provider exists; forwarding tests
-("service delegates to repository"); per-feature copies of shared mechanics;
-assertions on another cubit's state.
+Material 3"); tests that a widget or provider exists (a behavior test fails
+anyway if it is missing); forwarding tests ("service delegates to
+repository"); per-feature copies of shared mechanics; assertions on another
+cubit's state.
+
+## What to fake
+
+| Test | Fake | Keep real |
+| --- | --- | --- |
+| Flow | The data source (scripted) | DI, router, repository, services, cubits, screen |
+| Repository | The data source (mocktail or scripted) | Exception mapper |
+| Cubit / app state | The repository **interface** (mocktail, or a hand-written fake to hold `Completer`s) | Domain services |
+| Screen | The cubit: a fake with `pushState()`, or `MockCubit` + `whenListen` | Localization |
+
+Domain services are never mocked: they are pure rules, so a mock re-states
+the rule in the test and passes when the real rule breaks. Assert resulting
+states, not `verify` calls on services.
+
+## Working examples
+
+Compiled and run on every gate; copy their shape. (The Counter files go away
+with `./remove_counter.sh`; generated features follow the same patterns.)
+
+| Pattern | File |
+| --- | --- |
+| Single-feature flow: `GetIt.asNewInstance()`, module + routes, router disposed via `addTearDown` | `scripts/feature_templates/flow_test.dart.tpl` → every `fgen` feature's `<f>_flow_test.dart` |
+| Cross-feature flow through `setupServiceLocator(...Override)`, `Completer`-held responses, unmount with a request in flight | `test/features/home/home_flow_test.dart` |
+| Scripted data-source fake (shared fakes live in `test/support/`) | `test/support/fake_home_data_source.dart` |
+| Repository mapping and failures | `test/features/home/data/repositories/home_repository_test.dart`; timeout and malformed-DTO cases: flutter-architecture reference.md → Repository Pattern |
+| Cubit with its own rules, plus overlap, reset and close-in-flight with a `Completer` fake | `test/features/counter/presentation/bloc/counter_cubit_test.dart` (group `async lifecycle`) |
+| Stale-result ordering (once, in core) | `test/core/bloc/latest_request_wins_test.dart` |
+| Domain service | `test/features/counter/domain/services/counter_service_test.dart` |
+| Fake cubit with `pushState()`, localized app shell | `test/features/home/presentation/screens/home_screen_test.dart` |
+
+There is no shared `pumpApp` helper. Every widget test that reads
+`AppLocalizations` pumps this shell (a bare `MaterialApp` throws):
+
+```dart
+MaterialApp(
+  localizationsDelegates: appLocalizationsDelegates, // core/l10n/app_localization_delegates.dart
+  supportedLocales: AppLocalizations.supportedLocales,
+  locale: const Locale('en'),
+  home: BlocProvider<XCubit>.value(value: fakeCubit, child: const XScreen()),
+)
+```
+
+Assert text through the ARB key, not by calling production mapping:
+`final AppLocalizations en = lookupAppLocalizations(const Locale('en'));`
+then `find.text(en.failureNetwork)`. Which failure maps to which key is
+tested once in `test/core/l10n/failure_localization_test.dart`.
 
 ## Rules
 
-- **Never wait on the clock**: no `Future.delayed`/`sleep`/`pumpAndSettle` to
-  wait. Await the real future, inject the I/O seam, use `pump(duration)` or
-  `fakeAsync`.
-- **Never mock pure domain logic**: use real domain services; fake only I/O
-  seams (data sources, platform channels). Assert resulting states, not
-  `verify` calls on services.
-- **No global-state leaks**: full runs share one isolate per shard.
-  `await getIt.reset()` in tearDown, restore `AppLogger`/`debugPrint`
-  overrides, no static mutable state.
-- `Failure` has no user-facing message: assert its type in repository tests,
-  and the localized text (`localizeFailure` output for the test locale) in
-  screen tests.
-- Drive widget states with `MockCubit` + `whenListen` or a fake cubit with a
-  test-only `pushState()`; never call `emit()` from the test body.
-- Prefer `mocktail` (no codegen) unless the project standardizes on another
-  library. Add `bloc_test`/`mocktail` only if missing, matching existing
-  constraints.
-- Goldens use `testWidgets` + the built-in `matchesGoldenFile`; there is no
-  `testGoldens` (that is `alchemist`/`golden_toolkit`, not used here). Fix the
-  surface size with `tester.binding.setSurfaceSize` and reset it in teardown.
-
-## Feature-flow tests
-
-Real dependency chain (DI composition, router, repositories, services,
-cubits), with only the **data-source seam** replaced by a scripted fake. One
-feature: `registerXFeature(GetIt.asNewInstance(), remoteDataSource: fake)` and
-route with `xRoutes(getIt)` (what `fgen` generates). Across features: the
-data-source override parameters of `setupServiceLocator()`. Never re-register
-the graph by hand. Fresh `AppRouter.createRouter()` per test, disposed in
-teardown, plus `await getIt.reset()`.
-
-`fgen` adds each generated feature to the DI smoke test at its marker; add a
-line yourself for hand-written registrations.
+- **Never wait on the clock**: no `Future.delayed`/`sleep`, and no
+  `pumpAndSettle` to wait for I/O. Clock waits are slow and flaky under the
+  shared queue, and they hide the ordering you meant to test. Hold the
+  response in a `Completer` and complete it when the test says so; use
+  `pump(duration)` or `fakeAsync` for real timers. `pumpAndSettle` is fine
+  for finishing animations (route transitions).
+- **No global-state leaks**: full runs share one isolate per shard, so a
+  leak fails some other file. `await getIt.reset()` in tearDown, restore
+  `AppLogger`/`debugPrint` overrides, no static mutable state. A file that
+  passes alone but fails in a full run leaks: fix it, or as a last resort add
+  a `// ftest:isolate` line.
+- `Failure` has no user-facing message: assert its type in repository tests
+  (`isA<FailureNetwork>()`), and the localized ARB text in screen/flow tests.
+- Drive widget states with a fake cubit's `pushState()` or `MockCubit` +
+  `whenListen`; never `emit()` from the test body. A fake that
+  `implements XCubit` for a cubit using `LatestRequestWins` must add
+  `with LatestRequestWins<XState>`.
+- mocktail, not mockito (no codegen). `any()` on a custom type needs
+  `registerFallbackValue` in `setUpAll`.
+- Goldens: none ship. Add one only for a visual regression a behavior test
+  cannot catch. Pixels differ across OSes and font setups, so generate and
+  compare on one platform (the one CI runs); update with
+  `./scripts/ftest.sh --update-goldens <file>`. Use `testWidgets` +
+  `matchesGoldenFile` (no `testGoldens`, that is another package), fix the
+  surface with `tester.binding.setSurfaceSize` and reset it in teardown.
+  `ftest` runs golden files in their own isolate.
 
 ## Running
 

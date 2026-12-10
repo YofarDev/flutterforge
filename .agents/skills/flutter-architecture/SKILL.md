@@ -1,13 +1,21 @@
 ---
 name: "flutter-architecture"
-description: "Use when creating new Flutter features, refactoring existing Flutter code, setting up project structure, implementing BLoC patterns, or when users mention Flutter best practices, clean architecture, dependency injection, or maintainability concerns while actively changing code. Also use when wiring new cubits, modifying service_locator.dart, or any time a change might affect multiple features. For deep audits, architecture reviews, or migration plans, use flutter-audit instead. Triggers include: \"create feature\", \"refactor this\", \"project structure\", \"BLoC pattern\", \"new cubit\", \"dependency injection\", \"clean architecture\", \"service locator\"."
+description: "Architecture rules and workflow for Flutter apps built from the FlutterForge template: feature layout (presentation/domain/data, public barrels), get_it wiring in service_locator.dart and feature modules, Cubit/BLoC state with freezed, Either<Failure, T> repositories, and the architecture-test + fgen/fverify gate. Use whenever adding or changing a feature, cubit, repository, route or DI registration, refactoring code that touches more than one feature, or when the user mentions clean architecture, BLoC patterns or dependency injection while changing code, even if they don't say 'architecture'. For deep audits, architecture reviews or migration plans, use flutter-audit; for widget-only cleanups with no state, routing or DI change, flutter-widget-refactor; for a 'Could not find Provider' error or a cubit in a dialog/sheet, flutter-bloc-provider."
 ---
 
 # Flutter Architecture & Coding Standards
 
 Core rules. Details, long examples and rationale live in
-[reference.md](reference.md) (read the section you need) and
-[examples.md](examples.md) (routing, before/after corrections).
+[reference.md](reference.md) (contents at its top; read the section you need)
+and [examples.md](examples.md) (routing, before/after corrections).
+
+**Scope.** Written for apps generated from FlutterForge: `scripts/fgen.sh`,
+`scripts/fverify.sh`, `lib/core/bloc/latest_request_wins.dart`,
+`lib/core/errors/exception_mapper.dart` and `test/architecture_test.dart` ship
+with them, and `.flutterforge.json` at the root marks such an app. Without
+that marker, apply the rules, say which tools are missing, and don't recreate
+them unless asked. If the marker is there but a tool or file named here is
+not, the app predates this skill: say so and suggest flutterforge-upgrade.
 
 ## Quick Reference
 
@@ -19,7 +27,7 @@ Core rules. Details, long examples and rationale live in
 | DI | `get_it`; app-wide in `service_locator.dart`, per feature in `<f>_module.dart` |
 | State | Cubit by default; BLoC when events/concurrency transformers clarify the flow |
 | State shape | Union state for load lifecycles; flat `copyWith` state for interactive state |
-| Models | `freezed` (v3: `sealed`/`abstract` classes), only in a `models/` or `bloc/` folder (`build.yaml` limits codegen there) |
+| Models | `freezed` (annotation 3 / generator 4: `sealed`/`abstract` classes; the generated `when`/`map` and Dart `switch` both work), only in a `models/` or `bloc/` folder (`build.yaml` limits codegen there) |
 | Errors | Repos return `Either<Failure, T>` (fpdart); unknown exceptions → `mapExceptionToFailure` |
 | Reads in cubits | `LatestRequestWins` mixin (`core/bloc/`) — never hand-rolled request ids |
 | Cubit deps | Cubits never depend on cubits — share a domain service |
@@ -94,6 +102,10 @@ sealed class ProfileState with _$ProfileState {
 // UI: exhaustive state.when(...); failure text = localizeFailure(l10n, failure)
 ```
 
+Compiled, tested examples: `lib/features/home/` (union state, repository
+straight from the cubit) and `lib/features/counter/` (flat state, real domain
+service, write policy), while the Counter demo has not been removed.
+
 - A screen that loads data **must** expose a failure state — never swallow an
   error branch. The state carries the typed `Failure`, never a message string;
   diagnostic text is for logs only.
@@ -128,7 +140,8 @@ this boundary. Full example and its tests: reference.md → Repository Pattern.
   cancelled). Tested once in core; don't re-test it per cubit.
 - Every `emit` after an `await` is guarded by `isClosed` (the mixin does it
   for reads). Writes and resets need their own explicit policy (see
-  `CounterCubit` and reference.md → Async Lifecycle).
+  `lib/features/counter/presentation/bloc/counter_cubit.dart` and
+  reference.md → Async Lifecycle).
 - Capture `context.read<T>()` before an `await`; cancel owned subscriptions
   and await the cancellation in `close()`; never dispose shared services from
   a cubit.
@@ -139,29 +152,32 @@ this boundary. Full example and its tests: reference.md → Repository Pattern.
    real transport schema, `--with-service` only for real shared rules — a
    forwarding service must grow logic or be deleted).
 2. Design the state first; define the repository interface before the impl.
+   New user-facing strings: `./scripts/fstr.sh key "French" "English"`.
 3. Run codegen after touching freezed/JSON classes:
    `dart run build_runner build --delete-conflicting-outputs`.
 4. Another feature's data needed? Import its barrel; if the barrel lacks it,
    export the domain contract there — never reach into `data/`/`presentation/`.
 5. Split a file when it has more than one reason to change, not by line count.
+   After moving or splitting files, `./scripts/fimp.sh` (preview, then
+   `--apply`) repairs broken imports.
 6. Tests: repository mapping/failures, cubit transitions it owns, screen
-   states/actions, the feature flow test, DI smoke (`test/README.md`).
+   states/actions, the feature flow test, DI smoke (flutter-testing skill).
 7. `./scripts/fverify.sh --fix`; keep `test/architecture_test.dart` green.
+
+## Changing existing code
+
+Orient with `./scripts/fmap.sh` (one line per feature: routes, wiring,
+layers, barrel dependencies) before opening files.
+Apply these rules to the code you touch; don't migrate neighbouring code that
+works. Name the violations you saw but left. A migration across several
+features is a plan, not a side effect: hand it to flutter-audit.
 
 ## Enforced vs review guidance
 
-`test/architecture_test.dart` fails on: outward dependencies, impure domain
-(Flutter UI, `dart:ui`, `flutter_bloc`/`bloc`, `go_router` — also through
-re-export chains), part files in another feature/layer than their library,
-`file:` URIs, cross-feature imports other than barrels,
-barrels exposing data/presentation, feature dependency cycles, core importing
-features outside composition roots (any `lib/` folder outside `lib/features/`,
-e.g. `lib/shared/`, is core), feature files outside the barrel, module and
-`data/`/`domain/`/`presentation/`, modules imported outside `service_locator.dart`
-and `app_router.dart`, `lib/app_state/` importing more than core and
-feature barrels or being imported outside presentation/app state/composition
-roots, stored cubit fields (widgets and their `State` may
-keep a cubit they receive), get_it use outside composition
-roots/modules, registrations outside `service_locator.dart` and modules. Naming, cubit sizing, listener nesting, rebuild scope and lifetimes
-are review guidance. Add a negative test with any new rule (reference.md →
-Executable Rules).
+`test/architecture_test.dart` enforces imports and placement: layer direction,
+domain purity, feature boundaries and barrels, file locations, `app_state/`
+access, stored cubit fields, and where get_it is used. When it fails, read its
+message: it names the rule, file and line (full list: reference.md →
+Executable Rules). It cannot see naming, cubit sizing, listener nesting,
+rebuild scope, lifetimes, or a cubit passed through an interface: those are
+yours to check. Add a negative test with any new rule.

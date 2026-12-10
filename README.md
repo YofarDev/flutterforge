@@ -65,38 +65,9 @@ dart create_project.dart [options] <destination>
 | `--no-open` | Do not open the project in VS Code. VS Code (if requested) opens only after successful publication. |
 | `-h`, `--help` | Show usage. |
 
-Additional rules:
-
-- **Destination.** Exactly one destination is accepted; ambiguous input
-  (multiple paths, a missing option value, `--org`/`--project-name`/
-  `--description` given twice) is rejected before `flutter create` runs.
-  `-h`/`--help` prints usage only in an option position, never as an option's
-  value. The destination must not exist — an existing file, an empty or
-  non-empty directory, or a symlink (dangling included) is refused without
-  being modified — and must be outside the template checkout. Absolute and
-  relative destinations work, including paths with spaces and a trailing
-  slash.
-- **Package name.** The Dart package name is validated (`lowercase_with_underscores`,
-  no Dart reserved identifiers) and is never derived from a filesystem path
-  beyond its final component. Use `--project-name` when the directory name is
-  not a valid package name. Names of packages the app depends on
-  (`go_router`, `path`, `intl`, `flutter_test`, ...) are refused up front.
-- **Staging.** Generation happens in a hidden staging directory next to the
-  destination; the app is analyzed and tested there, then published under its
-  final name and re-resolved (`flutter pub get`) at the final path. This
-  protects ordinary retries — it is not a guarantee against concurrent
-  writers to the same destination.
-- **Failures.** A failed generation exits non-zero and keeps the staging
-  directory (its path is printed) for diagnosis — unexpected errors (a missing
-  tool, a permission error) included. Nothing is ever deleted from a
-  caller-supplied directory.
-- **Template stamp.** `.flutterforge.json` records the template commit only
-  when the template is its own git checkout (not vendored inside another
-  repository); uncommitted or untracked template files mark it dirty.
-- **Template checks.** Required template files and the `flutter`, `dart` and
-  `bash` executables are validated before anything is created; the template
-  root is resolved from the generator script location, not your working
-  directory.
+The destination must not exist and must be outside this checkout. Full
+contract (validation, staging, failures, template stamp):
+[docs/maintaining.md](docs/maintaining.md#generator-contract).
 
 ---
 
@@ -117,27 +88,10 @@ Additional rules:
 
 ### CLI Scripts
 
-These scripts are automatically copied to your project's `./scripts` folder:
-
-Run app tools from a generated application's root. Bash and Flutter/Dart must
-be on `PATH`; `fgen`, `fstr`, `fl10n`, `farb`, `fimp`, and the separate Counter removal
-script also require `uv`.
-
-| Script                                         | Purpose                                               |
-| ---------------------------------------------- | ----------------------------------------------------- |
-| `./scripts/fverify.sh [--fix]` | Check formatting, analyze, and run tests before finishing an app change. Non-mutating by default; `--fix` first runs `dart fix --apply` and `dart format` on the Dart source dirs (never `build/`). Resolve dependencies and regenerate code when needed. Waits for the machine-wide test queue (below). |
-| `./scripts/ftest.sh [paths] [--slowest[=N]]` | `flutter test` through a machine-wide queue (`scripts/fqueue.sh`, lock in `~/.cache/flutterforge/`; heavy lane for full runs, light lane for path-scoped runs), niced, each compile error printed once. Full runs compile test files into a few parallel shards (one compile and one isolate per shard instead of per file) and skip an architecture gate whose inputs are unchanged since its last green run. `--slowest[=N]` prints the slowest files/tests. |
-| `./scripts/fguard.sh` | Commit guard, run for you: the first `fverify.sh` run installs a git pre-commit hook that refuses app code without a green full `fverify.sh`. It compares fingerprints and runs no tests. Opt out: `git commit --no-verify`, or `git config flutterforge.commitguard false`. |
-| `./scripts/fgen.sh "feature_name" [--with-service] [--with-dto]` | Generate new feature boilerplate (lean Clean Architecture by default; `--with-service` adds a placeholder domain service, `--with-dto` adds a transport DTO). Refuses to overwrite an existing feature. |
-| `./scripts/fmap.sh` | Print a one-line-per-feature project map (routes, wiring, layers, barrel dependencies) to orient an agent cheaply. |
-| `./scripts/fanal.sh [project_path]`          | Write or overwrite `flutter_analysis.md` with heuristic audit leads for source review. Defaults to the current project. |
-| `./scripts/fstr.sh "key" "French" "English" [...more triples] [project_path]` | Add one or more localization keys to both ARB files and regenerate localization once; placeholders must match. |
-| `./scripts/fdead.sh`                         | Report potentially unreferenced files (advisory only; never deletes — findings require manual review) |
-| `./scripts/fimp.sh`                          | Preview proposed import repairs (writes nothing). `--apply` repairs unambiguous broken imports, then re-runs analysis; verification failure is reported and edits retained. |
-| `./scripts/fcheck.sh [package_name]`         | Inventory dependencies or list one package's direct imports (review aid only; inspect exports, indirect usage, code generation, assets and platform channels before changing dependencies) |
-| `./scripts/fl10n.sh`                         | Find hardcoded user-facing strings needing l10n      |
-| `./scripts/farb.sh check [arb-dir] [--lang xx] [--glossary path]` | Blocking ARB translation gate (keys, placeholders, ICU syntax, CLDR plural categories, glossary terms, script, length); read-only, one line per failure. Run by `fverify.sh` when uv is installed. |
-| `./scripts/sync_skills.sh [--check] [--user]` | Check drift without writing (`--check`), or copy every canonical skill file into matching existing optional targets (a target symlinked into another checkout's canonical `.agents/skills/` is never written). `--user` additionally targets user-level copies when requested; missing directories are skipped and extras retained. |
+The generator copies the app tools into the app's `./scripts`. Their catalogue
+is the generated `AGENTS.md`; arguments, effects and failure behavior are in
+the generated README ([template-README.md → CLI Tools](template-README.md#cli-tools)).
+Bash and Flutter/Dart must be on `PATH`; most tools also need `uv`.
 
 Two store tools stay in this repository; run them from an app root by their
 path in the template checkout:
@@ -153,43 +107,15 @@ freshly generated app when removing that example. Review the diff and run the
 app gate afterward. See [the generated app reference](template-README.md#cli-tools)
 for detailed tool constraints and failure behavior.
 
-**Shipped tooling is an explicit allowlist.** The generator copies only the
-scripts and support assets listed in `shippedScripts` and `shippedScriptAssets`
-(in `create_project.dart`) — a new file
-dropped into the template's `scripts/` directory does not automatically ship
-into generated apps. `verify_template.sh` and `tools/test_template.py` are
-template-maintenance tools and stay repository-only. Personal automation
-(`fbuild.sh`, `pre_script_claude.sh`) lives in the template repository's
-`personal_tools/` directory and is never installed into generated apps.
-
-**Machine-wide `flutter` shim (optional).** `personal_tools/install_flutter_shim.sh`
-puts `personal_tools/flutter_shim.sh` first on `PATH` as `flutter`: every bare
-`flutter test` / `flutter analyze` on the machine (any project, any agent) then
-waits for the same queue as `ftest.sh`/`fverify.sh` and runs niced; every other
-flutter command passes straight through. `--check` reports status, `--remove`
-uninstalls.
-
-`fimp` supports static library-header URI tokens, relative imports in both
-source trees and conditional branches. It preserves comments and reports
-unsupported forms without editing them. Preview remains advisory; `--apply`
-returns nonzero if analysis or any proposed repair remains unsuccessful.
-
-`fgen` source templates are separate files in `scripts/feature_templates/`.
-The standard-library renderer `scripts/render_feature.py` substitutes explicit
-values without evaluating shell expressions. Every support file is allowlisted
-and validated before project creation.
-
-Generated apps also receive `.github/workflows/flutter-ci.yml`: localization
-and Freezed/JSON generation precede the quality gate. Their README explains the
-push branch filter and how to require the check through branch protection.
-Remote workflow execution must be confirmed in each application's repository.
+How the shipped set is chosen, the optional machine-wide `flutter` shim and
+tool internals: [docs/maintaining.md](docs/maintaining.md#shipped-tooling).
 
 ### Agent Skills
 
 The template copies `.agents/` (the canonical skill source) and `AGENTS.md` into generated projects — and `.codex/` too when a `.codex/` copy exists in the template root (it is an optional sync target; the canonical location is `.agents/skills/`):
 
 - **flutter-architecture** - Enforces clean architecture, proper DI, file cohesion.
-- **flutter-testing** - Unit/widget test patterns with mocktail.
+- **flutter-testing** - What to test per layer, what to fake, and pointers to working tests.
 - **flutter-audit** - Analyzes codebase for architecture violations.
 - **flutter-bloc-provider** - Fixes provider errors, dialog/sheet patterns.
 - **flutter-widget-refactor** - Presentation-layer cleanups (widget extraction/merging, rebuild scope) with no behavior change.
@@ -211,44 +137,11 @@ detailed script reference.
 
 ## Project Structure
 
-```
-lib/
-├── main.dart                  # Entry point
-├── app.dart                   # MaterialApp configuration
-├── core/
-│   ├── di/
-│   │   └── service_locator.dart    # App-wide registrations + feature module calls
-│   ├── router/
-│   │   ├── app_router.dart
-│   │   └── route_constants.dart
-│   ├── theme/
-│   │   └── app_theme.dart
-│   ├── l10n/                  # Localization (.arb files)
-│   └── utils/
-│       └── logger.dart
-└── features/
-    └── [feature]/
-        ├── [feature].dart         # public barrel (the only cross-feature import)
-        ├── [feature]_module.dart  # the feature's DI registrations + routes
-        ├── data/
-        │   ├── datasources/       # Local/remote data sources
-        │   ├── models/            # DTOs (data transfer objects)
-        │   └── repositories/      # Repository implementations
-        ├── domain/
-        │   ├── models/            # Feature models (freezed)
-        │   ├── repositories/      # Repository interfaces
-        │   └── services/          # Domain coordination logic
-        └── presentation/
-            ├── bloc/               # Cubits + states
-            ├── screens/
-            └── widgets/
-```
-
-Each feature follows clean architecture with clear separation:
-
-- **data/**: Repository implementations (concrete data sources).
-- **domain/**: Business logic - interfaces, models, services.
-- **presentation/**: UI layer - blocs, screens, widgets.
+Feature folders (`data/`, `domain/`, `presentation/`, a public barrel and a
+DI/route module per feature) over an infrastructure-only `core/`. The
+annotated tree is in the generated README
+([template-README.md → Project Structure](template-README.md#project-structure));
+in an app, `./scripts/fmap.sh` prints the live map.
 
 ### Adding a New Feature
 
@@ -263,37 +156,13 @@ proportional to the feature's complexity:
 ./scripts/fgen.sh myNewFeature                             # camelCase also works
 ```
 
-- **Lean default**: freezed domain model (no JSON serialization), repository
-  interface, placeholder data source (the external-I/O seam — it returns the
-  domain model directly and does not represent a real transport schema),
-  repository implementation with typed results and the exception mapper, cubit
-  depending on the repository interface, union state, a single screen widget,
-  and repository/cubit/screen tests.
-- **`--with-dto`**: adds the transport DTO with JSON serialization, the
-  DTO→domain conversion, and DTO mapping tests — for real transport schemas.
-- **`--with-service`**: inserts a placeholder domain service (with tests)
-  between cubit and repository. It must gain actual rules/coordination or be
-  removed — a forwarding service is not mandatory architecture.
-
-Generation contract:
-
-- The script must run inside a FlutterForge application; the app root is
-  resolved by walking up from the current directory (no fallback project name).
-- Feature names are normalized to snake_case and validated as Dart identifiers
-  (empty values, separators, `..`, punctuation, invalid starting characters,
-  leading/trailing/doubled underscores and Dart reserved identifiers are
-  rejected). A name whose generated classes would clash with a type the
-  feature imports (e.g. `image`, `page`, `form`, `failure`, `string`) is
-  refused before anything is written.
-- It refuses to run if the feature's `lib/` or `test/` directory already
-  exists (symlinks included) — an existing feature is never partially
-  overwritten.
-- Files are rendered into a temporary directory and published only after
-  validation. Screen localization keys are added via `./scripts/fstr.sh` (with a
-  key-collision check); if that or `build_runner` fails, the published (and
-  already wired) feature is kept and the script exits non-zero. Finally the new
-  feature and the wired files are analyzed; analyzer errors make it exit
-  non-zero instead of reporting success.
+- **Lean default**: freezed domain model, repository interface, placeholder
+  data source, repository with typed failures, cubit, union state, one screen,
+  and one flow test over a scripted fake data source.
+- **`--with-dto`**: adds a transport DTO with JSON serialization and a DTO
+  mapping test, for real transport schemas.
+- **`--with-service`**: adds a placeholder domain service (no tests: it only
+  forwards). It must gain real rules, with tests, or be removed.
 
 `fgen` wires the feature itself: it generates `lib/features/<name>/<name>_module.dart`
 (the feature's registrations and routes) and inserts it at the `// fgen:` markers
@@ -301,8 +170,8 @@ in `service_locator.dart`, `app_router.dart`, `route_constants.dart` and the DI
 smoke test, plus a flow test that drives the module's route over a fake data
 source. If a marker is missing, it refuses before writing anything and names
 the marker line to restore. Then replace the placeholder data source with
-real I/O and run
-`./scripts/fverify.sh --fix`.
+real I/O and run `./scripts/fverify.sh --fix`. Name validation and failure
+behavior: [docs/maintaining.md](docs/maintaining.md#fgen-contract).
 
 ---
 
@@ -360,7 +229,7 @@ flutter pub get                    # Install dependencies
 flutter gen-l10n                  # Generate localization
 dart run build_runner build --delete-conflicting-outputs # Generate freezed models
 flutter analyze                   # Lint code
-flutter test                     # Run tests
+./scripts/ftest.sh [paths]      # Run tests (never a bare flutter test)
 ./scripts/fverify.sh --fix       # dart fix + dart format, then format check + analyze + tests
 ./scripts/fverify.sh             # Non-mutating gate only (what CI runs)
 ```
@@ -369,11 +238,11 @@ flutter test                     # Run tests
 
 ## Testing
 
-Comprehensive testing documentation can be found in the [test/README.md](test/README.md) file. It covers:
-
-- Unit, Widget, and Integration tests.
-- Best practices for mocking with `mocktail`.
-- Naming conventions and checklist.
+Run tests with `./scripts/ftest.sh [paths]` and gate a change with
+`./scripts/fverify.sh --fix`. What to test per layer, what to fake, and
+working examples are in the
+[flutter-testing skill](.agents/skills/flutter-testing/SKILL.md);
+[test/README.md](test/README.md) is the short version.
 
 ## Testing the template itself
 
@@ -392,17 +261,10 @@ run with `uv`) with two documented levels:
                                       # resolved pubspec.lock (minutes)
 ```
 
-`verify_template.sh` is the template repository's gate; it is distinct from the
-generated apps' `./scripts/fverify.sh` (format check + analyze + test inside an
-app) and never invokes itself. The template root intentionally has **no
-`pubspec.yaml`** — it is a generator and template source, not a runnable app —
-so template-level checks run either against fake tools (fast level) or through
-disposable generated apps (full smoke). CI
-(`.github/workflows/template-verification.yml`) has been added and validated
-locally only; it has not yet run remotely. It targets the fast suite plus the
-full smoke on Linux (pinned 3.50.0 baseline and current stable) and macOS
-(baseline). Supported SDK/tool prerequisites and the minimum-version policy are
-documented in [docs/compatibility.md](docs/compatibility.md).
+How the harness, CI and SDK support fit together:
+[docs/maintaining.md](docs/maintaining.md#testing-the-template) and
+[docs/compatibility.md](docs/compatibility.md).
+
 
 ---
 

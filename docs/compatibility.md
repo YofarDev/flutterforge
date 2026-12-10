@@ -3,7 +3,7 @@
 This document records what the FlutterForge generator and its generated apps
 are verified against, and the policy for changing any of it. The executable
 counterpart of this document is `scripts/verify_template.sh` (see
-[Testing the template](../README.md#testing-the-template)).
+[Testing the template](maintaining.md#testing-the-template)).
 
 ## Verified baseline
 
