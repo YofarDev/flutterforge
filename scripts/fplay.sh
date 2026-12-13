@@ -16,6 +16,7 @@ Commands (each prints problem lines, the changes, and one final "FPLAY <cmd> ok|
   notes F   release notes from <xx-YY>...</xx-YY> blocks onto a track's release
 
 Common options: --locales a,b  --key FILE  --jobs N (default 4)  -v
+  push/notes: --pending-checked required after checking Publishing overview (except --validate-only)
   diff/push: --text-only --images-only --force-images
   push:      --validate-only --submit (default: save a draft, not sent for review)
   pull:      --out DIR
@@ -60,5 +61,5 @@ if [ -z "$ROOT" ]; then
 fi
 
 exec uv run --no-project --with pillow --with 'pyyaml>=6' \
-  --with 'google-api-python-client>=2.100' --with 'google-auth>=2.20' \
+  --with 'google-api-python-client>=2.204.1' --with 'google-auth>=2.20' \
   python "$SCRIPT_DIR/fplay.py" ${ARGS[@]+"${ARGS[@]}"} --root "$ROOT"

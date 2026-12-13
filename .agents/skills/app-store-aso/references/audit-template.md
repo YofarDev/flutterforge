@@ -29,6 +29,9 @@ Field inventory (name /30, subtitle /30, keywords /100 chars and bytes), indexed
 category + developer), coverage matrix, budget, naming pattern, category, locale strategy, name risk, tags, CPP
 opportunities. Each finding: impact / confidence / effort + label.
 
+## Locale decisions
+Include the market and maintenance table from `target-languages.md` §4.
+
 ## Conversion
 One row per element of SKILL.md section 4. Say what could not be inspected.
 

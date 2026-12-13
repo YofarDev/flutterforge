@@ -11,7 +11,7 @@ Every rule carries a label and a source URL.
 
 Apple does not publish its ranking algorithm. Never present an OBS as an Apple ranking factor.
 Store-agnostic principles (claims must exist in the app, no invented numbers, no incentivised reviews,
-one variable per experiment) are in `~/.claude/skills/play-store-aso/references/aso-rules.md`; they apply here too.
+one variable per experiment) are in `../../play-store-aso/references/aso-rules.md`; they apply here too.
 
 ## 1. Ranking inputs
 
@@ -38,7 +38,7 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
 | Keywords | 100 (see byte note) | <https://developer.apple.com/app-store/search/> |
 | Promotional text | 170, editable any time without review | <https://developer.apple.com/help/app-store-connect/reference/app-information/platform-version-information> |
 | Description | 4000, plain text, no HTML | same |
-| What's New | 4000; not available on the first version | same |
+| What's New | 4000, unavailable at first release and required on updates | same |
 | Screenshots | 1 to 10 per device size | <https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications> |
 | App previews | up to 3, up to 30 s, captured on device, autoplay muted | <https://developer.apple.com/app-store/product-page/> |
 | In-App Event | name 30, short 50, long 120; 10 published / 15 approved; up to 31 days | <https://developer.apple.com/app-store/in-app-events/> |
@@ -54,13 +54,13 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
   reason for App Store rejections"; Apple may modify keywords at any time (guideline 2.3.7). <https://developer.apple.com/app-store/review/guidelines/>
 - **APPLE (help page)** Each keyword must be longer than two characters. <https://developer.apple.com/help/app-store-connect/reference/app-information/platform-version-information>
 - **Category names: exclude them.** APPLE: "Don't repeat any words [in] your app name, subtitle, or category" and the product-page
-  page lists "category names or the word app" among things to avoid. Our validator does NOT check category words: do it by hand
+  page lists "category names or the word app" among things to avoid. The validator checks English category words when supplied. Check localized names by hand
   (Photo & Video -> `photo`, `video`; Graphics & Design -> `graphics`, `design`).
 - **Bytes vs characters (UNVERIFIED which applies).** The ASC help page says "up to 100 bytes"; the search and product-page
   pages say "100 characters"; one Apple forum report shows the API counting characters
   (<https://developer.apple.com/forums/thread/705360>). The validator counts characters. **REC:** for locales with accents or
   CJK, keep the field <=100 bytes when it costs little, and confirm on first paste into ASC.
-- **REC** Aim for >=90 of the budget used. Single words give more combinations than phrases (OBS).
+- **REC** Use relevant terms only. Unused space is fine. Single words give more combinations than phrases (OBS).
 - **REC** Prefer specific terms over generic ones: Apple says popular terms "may drive a lot of traffic, but are highly competitive",
   less common ones are less competitive.
 
@@ -103,10 +103,8 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
   search results" tab. Rollout looked partial by country in Oct 2026. While a PPO test runs, assets cannot be placed on the version,
   and sending an approved asset to PPO re-triggers review. Localized text broke the layout in 3 of 7 languages for one dev.
   Sources: threads 1x0y3ds, 1x9l7j6, 1wyxgx0 (see `practitioner-observations.md`).
-- **APPLE** Screenshot sizes: 6.1" class (1179x2556 / 1206x2622) required, 6.9" optional, 13" iPad (2064x2752 / 2048x2732) required
-  if the app runs on iPad; alpha channel not allowed. Check the page before producing assets, specs change.
-  <https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications>
-  (the repo's `asc-screenshot-resize` skill is the executor; owner's generator: `store-screenshots`).
+- **APPLE** Use the [shared Apple screenshot size guide](../../store-screenshots/references/apple-sizes.md)
+  for required sets, capture devices, scaling and current source links.
 
 ## 5. Screenshot captions, tags, cross-localization (the contested items)
 
@@ -178,4 +176,4 @@ one variable per experiment) are in `~/.claude/skills/play-store-aso/references/
 Apple changes these often; re-read before relying on them:
 <https://developer.apple.com/news/> (2025-10-29 CPP doubled to 70 and keywords assignable; 2026-03-25 IAP analytics and benchmarks;
 2026-03-31 50 languages; 2026-08/10 product page headers, search result assets, Asset Library, preview tool; 2026-10-05 iPhone Duo
-screenshot specs, required from April 2027), <https://developer.apple.com/app-store/product-page-updates/>.
+screenshot specs, conditional requirement from April 2027, see the shared size guide), <https://developer.apple.com/app-store/product-page-updates/>.

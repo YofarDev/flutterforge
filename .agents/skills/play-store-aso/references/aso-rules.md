@@ -140,6 +140,8 @@ Phone requirements (upload):
 For recommendation formats that use screenshots (Google calls these requirements for eligibility):
 - Apps: at least 4 screenshots, 9:16 (min 1080 × 1920) or 16:9 (min 1920 × 1080).
 - Games: at least 3 screenshots, all 9:16 (min 1080 × 1920) or all 16:9 (min 1920 × 1080), showing gameplay.
+- For tablets prefer four to eight real captures per device, in 9:16 or 16:9 with no
+  added promotional copy. Use the dedicated sets in `store-screenshots/references/generator.md`.
 - A 20:9 capture uploads but does not count. `fplay.sh check -v` warns when fewer than 4 qualify.
 
 Optimisation:

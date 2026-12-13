@@ -130,7 +130,8 @@ class FakePlay:
 
 
 @pytest.fixture
-def fake(monkeypatch):
+def fake(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
     play = FakePlay()
     monkeypatch.setattr(fplay, "make_client_factory", lambda cfg, args: ((lambda: play), "sa@example"))
     return play
@@ -270,7 +271,7 @@ def test_unknown_locale_is_usage_error(tmp_path, capsys):
 
 def test_push_new_listings_then_nothing_to_push(tmp_path, capsys, fake):
     root = make_app(tmp_path)
-    code, lines = run(root, capsys, "push", "--jobs", "3")
+    code, lines = run(root, capsys, "push", "--pending-checked", "--jobs", "3")
     assert code == 0, lines
     assert "NEW de-DE listing" in lines
     assert lines[-1].startswith("FPLAY push ok changed=2 text=2 image_sets=4 committed=yes")
@@ -281,7 +282,7 @@ def test_push_new_listings_then_nothing_to_push(tmp_path, capsys, fake):
         sha(root / "assets/en-GB/phone/01.png"), sha(root / "assets/en-GB/phone/02.png")]
 
     fake.calls.clear()
-    code, lines = run(root, capsys, "push")
+    code, lines = run(root, capsys, "push", "--pending-checked")
     assert code == 0
     assert "nothing-to-push" in lines[-1]
     assert not kinds(fake.calls, "upload") and not kinds(fake.calls, "listing")
@@ -291,11 +292,11 @@ def test_push_new_listings_then_nothing_to_push(tmp_path, capsys, fake):
 
 def test_push_only_changed_parts(tmp_path, capsys, fake):
     root = make_app(tmp_path)
-    run(root, capsys, "push")
+    run(root, capsys, "push", "--pending-checked")
     fake.calls.clear()
     (root / "store" / "listing-de-DE.txt").write_text(LISTING.format(title="Neu", short="Short de-DE"))
     mkimg(root / "assets/en-GB/phone/02.png", color=(200, 0, 0))
-    code, lines = run(root, capsys, "push")
+    code, lines = run(root, capsys, "push", "--pending-checked")
     assert code == 0, lines
     assert "TEXT de-DE title" in lines
     assert "IMAGES en-GB phone 2 (live 2)" in lines
@@ -309,7 +310,7 @@ def test_missing_section_keeps_live_value(tmp_path, capsys, fake):
     fake.live_listings["en-GB"] = {"language": "en-GB", "title": "Live", "shortDescription": "Short en-GB",
                                    "fullDescription": "x", "video": "https://youtu.be/v"}
     (root / "store" / "listing-en-GB.txt").write_text("FULL DESCRIPTION\nNew body\n")
-    code, lines = run(root, capsys, "push", "--text-only")
+    code, lines = run(root, capsys, "push", "--pending-checked", "--text-only")
     assert code == 0, lines
     assert fake.live_listings["en-GB"] == {"language": "en-GB", "title": "Live",
                                            "shortDescription": "Short en-GB", "fullDescription": "New body",
@@ -338,7 +339,7 @@ def test_validate_only_discards_edit(tmp_path, capsys, fake):
 def test_new_locale_without_title_is_refused(tmp_path, capsys, fake):
     root = make_app(tmp_path, locales=("en-GB",))
     (root / "store" / "listing-en-GB.txt").write_text("SHORT DESCRIPTION\nS\n\nFULL DESCRIPTION\nF\n")
-    code, lines = run(root, capsys, "push")
+    code, lines = run(root, capsys, "push", "--pending-checked")
     assert code == 1
     assert any("not live yet and needs title" in l for l in lines)
     assert not kinds(fake.calls, "listing")
@@ -348,7 +349,7 @@ def test_commit_error_hint_and_edit_deleted(tmp_path, capsys, fake):
     root = make_app(tmp_path, locales=("en-GB",))
     fake.fail_commit = fplay.ApiError(400, "Changes cannot be sent for review automatically. "
                                            "Please set the query parameter changesNotSentForReview to true.")
-    code, lines = run(root, capsys, "push", "--submit")
+    code, lines = run(root, capsys, "push", "--pending-checked", "--submit")
     assert code == 1
     assert any(l.startswith("ERR push api 400") and "without --submit" in l for l in lines)
     assert kinds(fake.calls, "delete")
@@ -402,9 +403,9 @@ def test_notes_sets_release_notes(tmp_path, capsys, fake):
         {"status": "inProgress", "versionCodes": ["20"]}]}
     notes = tmp_path / "notes.txt"
     notes.write_text("<en-GB>\n• New\n</en-GB>\n<fr-FR>\n• Nouveau\n</fr-FR>\n")
-    code, lines = run(root, capsys, "notes", str(notes))
+    code, lines = run(root, capsys, "notes", "--pending-checked", str(notes))
     assert code == 1 and "pick one release" in lines[0]
-    code, lines = run(root, capsys, "notes", str(notes), "--version-code", "20")
+    code, lines = run(root, capsys, "notes", "--pending-checked", str(notes), "--version-code", "20")
     assert code == 0, lines
     assert "review=not-sent" in lines[-1]
     assert kinds(fake.calls, "commit")[-1] == ("commit", True)
@@ -418,7 +419,7 @@ def test_notes_length_limit(tmp_path, capsys, fake):
     root = make_app(tmp_path, locales=("en-GB",))
     notes = tmp_path / "notes.txt"
     notes.write_text("<en-GB>%s</en-GB>" % ("x" * 501))
-    code, lines = run(root, capsys, "notes", str(notes))
+    code, lines = run(root, capsys, "notes", "--pending-checked", str(notes))
     assert code == 1 and "501/500" in lines[0]
     assert not fake.calls
 
@@ -434,19 +435,19 @@ def test_draft_probe_refused_before_uploads(tmp_path, capsys, fake):
         real_commit(edit, not_sent_for_review)
 
     fake.commit = commit
-    code, lines = run(root, capsys, "push")  # draft is the default
+    code, lines = run(root, capsys, "push", "--pending-checked")  # draft is the default
     assert code == 1
     assert any("draft refused" in l and "--submit" in l for l in lines)
     assert "stage=draft-probe" in lines[-1]
     assert not kinds(fake.calls, "upload") and not kinds(fake.calls, "listing")
-    code, lines = run(root, capsys, "push", "--submit")
+    code, lines = run(root, capsys, "push", "--pending-checked", "--submit")
     assert code == 0, lines
     assert "review=sent" in lines[-1]
 
 
 def test_draft_probe_ok_then_push(tmp_path, capsys, fake):
     root = make_app(tmp_path, locales=("en-GB",))
-    code, lines = run(root, capsys, "push")
+    code, lines = run(root, capsys, "push", "--pending-checked")
     assert code == 0, lines
     assert "review=not-sent" in lines[-1]
     assert kinds(fake.calls, "commit") == [("commit", True), ("commit", True)]  # probe + real commit
@@ -454,7 +455,7 @@ def test_draft_probe_ok_then_push(tmp_path, capsys, fake):
 
 def test_submit_sends_for_review_without_probe(tmp_path, capsys, fake):
     root = make_app(tmp_path, locales=("en-GB",))
-    code, lines = run(root, capsys, "push", "--submit")
+    code, lines = run(root, capsys, "push", "--pending-checked", "--submit")
     assert code == 0, lines
     assert "review=sent" in lines[-1]
     assert kinds(fake.calls, "commit") == [("commit", False)]
@@ -462,8 +463,52 @@ def test_submit_sends_for_review_without_probe(tmp_path, capsys, fake):
 
 def test_legacy_draft_flag_still_saves_a_draft(tmp_path, capsys, fake):
     root = make_app(tmp_path, locales=("en-GB",))
-    code, lines = run(root, capsys, "push", "--changes-not-sent-for-review")
+    code, lines = run(root, capsys, "push", "--pending-checked", "--changes-not-sent-for-review")
     assert code == 0, lines
     assert "review=not-sent" in lines[-1]
-    code, lines = run(root, capsys, "push", "--submit", "--changes-not-sent-for-review")
+    code, lines = run(root, capsys, "push", "--pending-checked", "--submit", "--changes-not-sent-for-review")
     assert code == 2 and "exclude each other" in lines[0]
+
+
+@pytest.mark.parametrize("cmd", [("push",), ("push", "--submit"), ("notes", "notes.txt")])
+def test_pending_check_before_any_edit(tmp_path, capsys, fake, cmd):
+    root = make_app(tmp_path, shots=0)
+    code, lines = run(root, capsys, *cmd)
+    assert code == 2 and "--pending-checked" in lines[0]
+    assert not fake.calls
+
+
+@pytest.mark.parametrize("draft", [True, False])
+def test_every_commit_protects_active_review(draft):
+    from unittest.mock import Mock
+    client = fplay.PlayClient.__new__(fplay.PlayClient)
+    client.edits, client.pkg, client._x = Mock(), "com.example.app", Mock()
+    client.commit("example", draft)
+    kwargs = client.edits.commit.call_args.kwargs
+    assert kwargs["changesInReviewBehavior"] == "ERROR_IF_IN_REVIEW"
+    assert kwargs.get("changesNotSentForReview", False) is draft
+
+
+def test_local_edit_lock_covers_pull_diff_and_releases_on_exit(tmp_path, capsys, fake):
+    root = make_app(tmp_path, shots=0)
+    with fplay.edit_lock("com.example.app", "sa@example"):
+        for cmd in ("pull", "diff"):
+            code, lines = run(root, capsys, cmd)
+            assert code == 3 and "another fplay" in lines[0]
+        assert not fake.calls
+        with fplay.edit_lock("com.example.other", "sa@example"):
+            pass
+    assert run(root, capsys, "diff")[0] == 0
+
+
+def test_notes_preserve_unselected_languages(tmp_path, capsys, fake):
+    root = make_app(tmp_path, shots=0)
+    en = {"language": "en-GB", "text": "Original"}
+    fake.track_body = {"releases": [{"versionCodes": ["20"], "releaseNotes": [
+        en, {"language": "fr-FR", "text": "Ancien"}]}]}
+    notes = tmp_path / "notes.txt"
+    notes.write_text("<fr-FR>Nouveau</fr-FR><en-GB>Changed</en-GB><it-IT>Nuovo</it-IT>")
+    code, lines = run(root, capsys, "notes", str(notes), "--pending-checked", "--locales", "fr-FR,it-IT")
+    assert code == 0, lines
+    assert fake.track_body["releases"][0]["releaseNotes"] == [
+        en, {"language": "fr-FR", "text": "Nouveau"}, {"language": "it-IT", "text": "Nuovo"}]

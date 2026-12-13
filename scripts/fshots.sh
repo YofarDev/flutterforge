@@ -18,7 +18,7 @@ Commands (each prints only ERR/WARN lines plus one final "FSHOTS <cmd> ok|fail .
   sheet         contact sheet of changed shots (or --all)
   copy-check    caption gate: slides, fields, markers, widths, glossary, font glyphs
   kit [--check] install (or check drift of) the shared Dart harness kit
-  refresh       capture, render, copy-parents, qa, diff, sheet
+  refresh       capture, render, copy-parents, qa, diff + sheet (first run: sheet --all)
   status        one line per device: captures, renders, baseline
 
 Common options: --devices a,b  --locales x,y (store locales)  --shots s,t  -v

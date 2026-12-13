@@ -9,9 +9,9 @@ source or inference); **EST** = our own estimate from the owner's apps.
 1. **App UI languages: 24 by default** (tier 1 = the 16 already in la_cabine and unrot, plus tier 2 = 8 cheap, high-iOS
    languages). Tier 3 (10 more) only when an app shows traction in that market. Skip the 9 new Indic App Store languages,
    Urdu and the Play-only extras. Ceiling: 34 languages.
-2. **Store listing locales: about 30 on the App Store.** These are the 24 app languages plus 6 regional variants of
+2. **Store listing candidates** (up to about 30 App Store locales, select per §4). These are the 24 app languages plus 6 regional variants of
    languages the UI already has: en-GB, en-AU, en-CA, es-ES (or es-MX), fr-CA and pt-PT. Each variant adds its own
-   keyword field and costs only listing text. Never add a listing locale for a language the UI lacks.
+   keyword field and recurring copy, asset and QA work. Never add a listing locale for a language the UI lacks.
 3. **Translation:** small models write the strings, inside a deterministic, blocking ARB gate. Advisory semantic checks
    then flag weak strings, which a stronger model re-translates. All tools are free and use commercial-safe licences.
    CometKiwi and xCOMET are non-commercial, so they are excluded.
@@ -111,7 +111,7 @@ LLM tokens are close to free. The rest is not:
 | Text length | long languages | de, fi, ru, el, hu, ta and ml overflow first. Indic scripts are also tall: line height and clipping. |
 | Layout-matrix tests | locales × screens | unrot: about 6 min for 16 locales → about 9 min for 24 (EST, linear). Tag them so focused runs skip them. |
 | Screenshot capture | locales × devices | 31 s/locale (la_cabine) to 2.8 min/locale/device (comic_bubble), one simulator at a time. |
-| Store metadata upkeep | listing locales × releases | name, subtitle, keywords, promo text, What's New, and Play title/short/full per locale per release, validated by `app-store-release/scripts/validate_metadata.py`. |
+| Store metadata upkeep | listing locales × releases | Apple fields validated with `validate_metadata.py` and Play fields with `fplay.sh check -v`. |
 | Translation quality risk | language resource level | Small models are weakest on low-resource languages (or, pa, kn, ml, te, mr…), and free checkers cover them least (§6.3). Mistakes go unnoticed because nobody on the team reads them. |
 
 ## 3. App UI languages
@@ -161,6 +161,23 @@ LLM tokens are close to free. The rest is not:
 
 ## 4. Listing locales
 
+Choose per app and per store. The table is a candidate pool. Keep current listing coverage
+unless explicitly asked to retire it. Evaluate new locales before translation or capture.
+
+| Locale and store | UI support | Demand evidence and date | Opportunity | Initial effort | Effort per release | Decision and review date |
+|---|---|---|---|---|---|---|
+| | | | | | | | |
+
+- Before launch use audience fit, local query wording and comparable products as proxies.
+  Start with the primary market and supported markets with a clear use case. Label uncertainty.
+- After launch use territory-level search visits or impressions, conversion, retention,
+  revenue where available, and review requests. Compare matched sources and time windows.
+- Estimate translation, keyword research, capture time by device, font and RTL QA, review
+  and recurring release notes. Where time or money is unknown, use low/medium/high with reasons.
+- Add a locale when demand and expected benefit justify maintaining it. Pilot one market
+  when evidence is weak. Defer unsupported UI or high-cost markets with little evidence.
+  Revisit quarterly and after material traffic changes. Never infer demand from speaker count alone.
+
 Rules:
 - One app language feeds its listing locale plus its regional variants. Never list a language the UI lacks: users install
   for it, then churn. Apple's product page also lists the binary's languages; that it reads them from the binary's
@@ -168,7 +185,7 @@ Rules:
 - On the App Store, a variant's keyword field holds *different* words from its parent's to add reach only where that
   storefront also offers the parent. A variant that is the main localization of its language in a storefront (en-GB in the
   UK, fr-CA in Canada) needs the core set (lesson from la_cabine, 2026-11-30).
-- Adding a locale needs a new app version (`apple-aso-rules.md` §5).
+- On Apple, adding a locale needs a new app version (`apple-aso-rules.md` §5).
 
 | App language | App Store locales | Play codes |
 |---|---|---|
@@ -325,7 +342,7 @@ Facts:
 | P — parent's set, no render | en-GB, en-AU, en-CA ← en-US; fr-CA ← fr-FR; es-ES/es-MX ← es; pt-PT ← pt-BR; Play zh-HK ← zh-TW | Upload the same files. Never leave the slot empty (it falls back to the primary language). |
 
 **Rule: fast harness → capture tier C for real too.** When an app's harness captures in about 1 min or less per locale
-per device (la_cabine at 31 s), real captures for all 24 cost about 50 min unattended (EST), so do it. The tiering exists
+per device (la_cabine at 31 s), real captures for all 24 cost about 50 min unattended (EST), so prefer real UI for selected locales. The tiering exists
 for slow harnesses like comic_bubble's 2.8 min/locale/device: 13 × 2 devices saves about 70 min per refresh, plus the
 contact-sheet review.
 
@@ -341,7 +358,7 @@ locale, A/B it with Apple Product Page Optimization against real captures.
 4. Fonts: each visible font has glyphs for the script, or the system fallback looks acceptable on a simulator screenshot.
 5. RTL (ar, he): layout mirrors, directional icons flip, no hard-coded left/right.
 6. Layout: long languages (de, fi, ru, el, hu) fit; the layout matrix covers every locale.
-7. Store: listing locale(s) per §4; `app-store-release/scripts/validate_metadata.py` passes; keywords differ from the
+7. Store: selected locales per §4. Run `validate_metadata.py` with the correct release flag per `app-store-aso` §5. Keywords differ from the
    parent locale's where the storefront also offers the parent (otherwise the core set, §4 rules).
 8. Screenshots: per §7 tier; captions in `assets/appstore/promo/copy/<locale>.json` (and the Play equivalent).
 

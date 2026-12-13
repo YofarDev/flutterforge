@@ -19,7 +19,7 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - Faked Premium shows premium shapes/fonts unlocked: caption those shots with a localized "Premium" kicker so the listing doesn't imply they are free (Guideline 2.3).
 - Demo images: only owned assets (mascot, paywall art) composited over procedural backgrounds; no stock downloads.
 - Harness gotchas: a raw sqflite connection used to backdate gallery entries shares the app's DB singleton (closing it breaks the app); scope finders to the open sheet (ja labels collide with screens behind); retry taps lost to animations; captures omit the status bar, so crop the blank safe-area band in the promo config.
-- The promo generator's "aspect ratio above 2:1" QA error is a Play rule; ignore only that one for App Store renders.
+- The old generator used a 2:1 Play limit. Use the current generator and the shared `store-screenshots/references/apple-sizes.md` guide.
 
 ## 2026-11-28 la_cabine: screenshot harness without touching lib/
 - If the app already has an integration-test fake world (la_cabine's perf harness), inject fakes from the test (run real `setupServiceLocator()`, then re-register remote services in getIt) — no `SCREENSHOT_MODE` switch in `lib/` needed. Extract one `setupFakeServices({...})` shared by perf and store harnesses. Capture ~31 s/locale.

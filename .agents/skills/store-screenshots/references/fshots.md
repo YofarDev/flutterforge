@@ -54,8 +54,7 @@ relative to the app root).
     see SKILL.md, "Devices", before passing it.
   - A device with `target: macos` (no `udid`) runs the harness on the desktop with an
     emulated phone surface; no simulator is touched.
-- `render`: stages the captures and runs the generator for R and C locales. It ignores
-  only the Play-only "aspect ratio above 2:1" error, then installs
+- `render`: stages the captures and runs the generator for R and C locales. After generator QA succeeds it installs
   `assets/appstore/<version>/<locale>/<folder>/NN-<slide>.png`.
 - `copy-parents`: fills the P locales.
 - `qa`: size, alpha, blank frames, shot count, missing locales, the status-bar band.
@@ -67,7 +66,9 @@ relative to the app root).
 - `kit`: copies `kit/store_kit.dart` to `integration_test/support/store_kit.dart`;
   `kit --check` reports drift.
 - `status`: what is captured, rendered and accepted.
-- `refresh`: capture → render → copy-parents → qa → diff → sheet. Locales with a `.done`
+- `refresh`: capture → render → copy-parents → qa → diff → sheet. With no accepted version
+  it skips diff and produces a full sheet for manual review before the first `accept`.
+  Locales with a `.done`
   marker are not recaptured, so a plain `refresh` re-renders existing captures (new
   captions, new theme) and touches no simulator when everything is captured. Use
   `refresh --fresh` after a UI change or for a new app version.

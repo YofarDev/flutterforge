@@ -73,3 +73,14 @@ def test_render_has_screen_and_warning():
     assert "never write \"ranks #n\"" in md
     assert "| us | comic maker | 1 | 1 | 0 | 0 |" in md       # "Comic | Maker" does not hold the exact phrase
     assert "Comic \\| Maker" in md and "## Not collected" in md
+
+
+def test_unknown_counts_are_not_zero():
+    missing = its.row({"trackName": "Unknown"}, "term")
+    zero = its.row(app("Zero", 0), "term")
+    rows = [missing] + [zero] * 9
+    stats = its.screen(rows)
+    assert stats["few"] == 9 and stats["unknown"] == 1
+    assert "insufficient data" in stats["verdict"]
+    assert missing["rating"] is None and missing["count"] is None
+    assert "| — | — |" in its.render({("us", "term"): rows}, [], "2026-12-13", 10)

@@ -73,8 +73,8 @@ def row(result, term):
         "name": name,
         "seller": result.get("sellerName", ""),
         "genre": result.get("primaryGenreName", ""),
-        "rating": round(float(result.get("averageUserRating") or 0), 2),
-        "count": int(result.get("userRatingCount") or 0),
+        "rating": round(float(result["averageUserRating"]), 2) if result.get("averageUserRating") is not None else None,
+        "count": int(result["userRatingCount"]) if result.get("userRatingCount") is not None else None,
         "price": result.get("formattedPrice") or result.get("price"),
         "updated": (result.get("currentVersionReleaseDate") or "")[:10],
         "id": result.get("trackId"),
@@ -85,18 +85,22 @@ def row(result, term):
 
 def screen(rows):
     top = rows[:10]
-    few = sum(1 for r in top if r["count"] < FEW)
-    many = sum(1 for r in top if r["count"] >= MANY)
+    counts = [r["count"] for r in top if r["count"] is not None]
+    unknown = len(top) - len(counts)
+    few = sum(n < FEW for n in counts)
+    many = sum(n >= MANY for n in counts)
     phrase = sum(1 for r in top if r["phrase_in_name"])
     if not top:
         verdict = "no results"
+    elif unknown:
+        verdict = "insufficient data (%d missing counts)" % unknown
     elif few >= WINNABLE_MIN_FEW and many == 0:
         verdict = "winnable for a new app (OBS)"
     elif many >= CROWDED_MIN_MANY:
         verdict = "crowded: not yet (OBS)"
     else:
         verdict = "mixed (OBS)"
-    return {"n": len(top), "few": few, "many": many, "phrase": phrase, "verdict": verdict}
+    return {"n": len(top), "few": few, "many": many, "unknown": unknown, "phrase": phrase, "verdict": verdict}
 
 
 def parse_terms(terms, terms_file, countries):
@@ -189,9 +193,10 @@ def render(results, errors, day, limit):
                   "| # | App | Seller | Genre | Rating | Ratings | Price | Updated | Phrase in name |",
                   "| ---: | --- | --- | --- | ---: | ---: | --- | --- | --- |"]
         for i, r in enumerate(rows, 1):
-            lines.append("| %d | [%s](%s) | %s | %s | %.2f | %d | %s | %s | %s |" % (
+            lines.append("| %d | [%s](%s) | %s | %s | %s | %s | %s | %s | %s |" % (
                 i, md_escape(r["name"]), r["url"], md_escape(r["seller"]), md_escape(r["genre"]),
-                r["rating"], r["count"], md_escape(r["price"]), r["updated"],
+                "—" if r["rating"] is None else "%.2f" % r["rating"],
+                "—" if r["count"] is None else r["count"], md_escape(r["price"]), r["updated"],
                 "yes" if r["phrase_in_name"] else ""))
         if not rows:
             lines.append("| | (no results) | | | | | | | |")

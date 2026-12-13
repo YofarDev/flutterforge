@@ -39,7 +39,8 @@ release (manual or automatic; phased release for updates)
 ## Differences from Google Play that bite
 
 - No "closed testing with 12 testers for 14 days" rule; but **every** version is human-reviewed.
-- Keywords field (100 chars) is the main search lever; the description is not indexed.
+- Research keywords per market. Use the field limits in `app-store-aso/references/apple-aso-rules.md`.
+- Check `metadata/` with `validate_metadata.py --first-release` or `--update` per Phase 4. Only updates require What's New.
 - Screenshots must show the real app; iPad screenshots are required if the app runs on iPad.
 - Login with Google requires an equivalent privacy-friendly option (Sign in with Apple).
 - Account deletion must be in-app.

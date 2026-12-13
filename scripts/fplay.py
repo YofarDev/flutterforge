@@ -16,7 +16,8 @@ Commands:
   pull    write the live listing to <work_dir>/live/<locale>.txt (+ images.json)
   notes   set release notes (<xx-YY>...</xx-YY> blocks) on a track's release
 
-push and notes save a draft (changes not sent for review) unless --submit is
+push and notes require --pending-checked after inspecting Publishing overview
+unless using --validate-only. They save a draft unless --submit is
 given. An app that sends every change for review refuses drafts: they fail
 before uploading anything, and only --submit (a review submission) goes through.
 
@@ -52,6 +53,7 @@ Console (Users and permissions) with "Manage store presence" on the app, plus
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -550,7 +552,9 @@ class PlayClient:
         self._x(self.edits.validate(packageName=self.pkg, editId=edit))
 
     def commit(self, edit, not_sent_for_review=False):
-        kw = {"changesNotSentForReview": True} if not_sent_for_review else {}
+        kw = {"changesInReviewBehavior": "ERROR_IF_IN_REVIEW"}
+        if not_sent_for_review:
+            kw["changesNotSentForReview"] = True
         self._x(self.edits.commit(packageName=self.pkg, editId=edit, **kw))
 
 
@@ -600,6 +604,24 @@ def run_parallel(factory, items, fn, jobs):
 
 
 @contextlib.contextmanager
+def edit_lock(package, email):
+    """Keep local fplay sessions from invalidating one another, even across checkouts."""
+    directory = Path.home() / ".cache/flutterforge/play-locks"
+    key = hashlib.sha256(f"{package}/{email.lower()}".encode()).hexdigest()
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle = (directory / (key + ".lock")).open("a")
+    except OSError as exc:
+        raise AccessError(f"cannot open Play lock: {exc}") from exc
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise AccessError(f"another fplay operation is active for {package} / {email}. Retry later") from exc
+        yield
+
+
+@contextlib.contextmanager
 def open_edit(client):
     edit = client.insert_edit()
     state = {"open": True}
@@ -640,9 +662,11 @@ class Ctx:
         self.locales = locales
         self.factory = None
         self.email = "?"
+        self.resources = contextlib.ExitStack()
 
     def connect(self):
         self.factory, self.email = make_client_factory(self.cfg, self.args)
+        self.resources.enter_context(edit_lock(self.cfg.package, self.email))
         return self.factory()
 
 
@@ -850,6 +874,8 @@ def cmd_notes(ctx):
         notes = [(l, t) for l, t in notes if l in ctx.locales]
     if not notes:
         out.err("no <xx-YY>...</xx-YY> blocks in %s" % path)
+    if len(dict(notes)) != len(notes):
+        out.err("duplicate release note language")
     for loc, text in notes:
         if not text:
             out.err("%s notes: empty" % loc)
@@ -872,7 +898,9 @@ def cmd_notes(ctx):
             out.err("track %s: pick one release with --version-code (releases: %s)"
                     % (args.track, "; ".join(codes) or "none"))
             return out.summary(stage="track")
-        target[0]["releaseNotes"] = [{"language": l, "text": t} for l, t in notes]
+        existing = {n["language"]: n for n in target[0].get("releaseNotes") or []}
+        existing.update({lang: {"language": lang, "text": text} for lang, text in notes})
+        target[0]["releaseNotes"] = list(existing.values())
         client.update_track(edit, args.track, track)
         client.validate(edit)
         if args.validate_only:
@@ -887,6 +915,8 @@ COMMANDS = {"check": cmd_check, "diff": cmd_diff, "push": cmd_push, "pull": cmd_
 
 
 def _review_options(sp):
+    sp.add_argument("--pending-checked", action="store_true",
+                    help="confirm Publishing overview was checked and pending changes are in scope")
     sp.add_argument("--submit", action="store_true",
                     help="send the changes for review when committing (default: save a draft)")
     # Former opt-in for drafts; drafts are now the default. Kept so old commands still work.
@@ -960,7 +990,11 @@ def main(argv=None):
         locales = wanted
     ctx = Ctx(cfg, args, out, locales)
     try:
-        return COMMANDS[args.cmd](ctx)
+        if args.cmd in ("push", "notes") and not args.validate_only and not args.pending_checked:
+            out.err("check Publishing overview and confirm the scope with --pending-checked before committing")
+            return out.summary(code=2)
+        with ctx.resources:
+            return COMMANDS[args.cmd](ctx)
     except AccessError as exc:
         out.err(str(exc))
         return out.summary(code=3)

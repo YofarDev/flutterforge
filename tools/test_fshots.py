@@ -903,3 +903,35 @@ def test_banned_patterns_word_bounds():
     assert any(p.search("The best quiz") for p in en)
     assert any(p.search("無料で遊べる") for p in fshots.banned_patterns("ja"))
     assert fshots.numbers_in("١٠٠٠ فيلم") == ["1000"]
+
+
+def test_initial_refresh_review_then_diff(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    fill_renders(root)
+    monkeypatch.setattr(fshots, "cmd_capture", lambda ctx: 0)
+    monkeypatch.setattr(fshots, "cmd_render", lambda ctx: 0)
+    code, lines = run(root, capsys, "refresh")
+    assert code == 0 and "baseline=initial" in summary(lines)
+    assert (root / "build/store_shots/sheet.jpg").is_file()
+    assert not (root / "assets/appstore/1.0.0/accepted.json").exists()
+    assert run(root, capsys, "accept")[0] == 0
+    code, lines = run(root, capsys, "refresh")
+    assert code == 0 and any("FSHOTS diff ok changed=0" in l for l in lines)
+
+
+@pytest.mark.parametrize("key", ["feature", "banner"])
+def test_feature_copy_required_and_checked(tmp_path, capsys, fonts, key):
+    root = cc_app(tmp_path, FR_OK)
+    p = root / "promo/iphone.json"
+    cfg = json.loads(p.read_text())
+    cfg["feature_graphic"] = {"screens": ["a"]}
+    if key != "feature":
+        cfg["feature_graphic"]["copy"] = key
+    p.write_text(json.dumps(cfg))
+    write_copy(root, "en-US", {**EN, key: {"headline": "10 levels"}})
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 1 and f"fr-FR {key}: slide missing" in "\n".join(lines)
+    write_copy(root, "fr-FR", {**FR_OK, key: {"headline": "Niveaux"}})
+    assert run(root, capsys, "copy-check")[0] == 1
+    write_copy(root, "fr-FR", {**FR_OK, key: {"headline": "10 niveaux"}})
+    assert run(root, capsys, "copy-check")[0] == 0

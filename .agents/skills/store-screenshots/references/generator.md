@@ -19,7 +19,8 @@ given: real captures, per-locale copy and a theme.
   (or on warnings with `strict`).
 - Renderer: Playwright driving the installed Google Chrome (falls back to Playwright's
   Chromium). The first run installs `playwright` into the Script4Me env (~2 min).
-- `fshots.sh render` runs the same script for the App Store path; see `fshots.md`.
+- `fshots.sh render` runs the same script for the App Store path. See `fshots.md` and `apple-sizes.md`.
+- `slides=` is preview-only. Remove it before export. A mismatched configured count or QA error blocks export across the batch. With `strict=true` warnings block it too. Inspect the final process exit status.
 
 ## Config reference (`promo.json`)
 
@@ -98,6 +99,30 @@ Paths are relative to the config file.
 | `custom` | anything else | `layers` only |
 | `feature_split` | feature graphic, 1024×500 | text on the left, 1–2 tilted phones on the right |
 
-Canvases: `phone` 1080×1920 (default), `phone_landscape` 1920×1080, `tablet7` 1200×1920,
-`tablet10` 1600×2560, or `WxH`.
+Canvases: `phone` 1080×1920 (default), `phone_landscape` 1920×1080 or `WxH`.
+Use the following dedicated path for Play tablets.
+
+## Play tablet sets
+
+Capture real Android tablet UI for each selected device and language. Put opaque PNGs
+under `screens/<locale>/tablet7/<id>.png` and `screens/<locale>/tablet10/<id>.png`.
+Choose the sequence independently of phone slides. Add the following keys to the promo config.
+
+```json
+{
+  "output": {"devices": ["phone", "tablet7", "tablet10"], "format": "png"},
+  "tablets": {
+    "tablet7": ["library", "detail", "editor", "history"],
+    "tablet10": ["workspace", "compare", "editor", "history"]
+  }
+}
+```
+
+These presets require dedicated files, including on migration from old phone layouts.
+The renderer contains the full capture on a plain theme background without captions,
+device frames or stretching. Portrait canvases are 1080×1920 and 1440×2560 respectively.
+Landscape captures reverse the dimensions. Aim for four to eight screens per device.
+Verify responsive layout and reading order in the contact sheets. For a phone preview
+pass `devices=phone` with `slides=`. For tablet-only renders skip the feature graphic.
+See [Google's large-screen guidance](https://support.google.com/googleplay/android-developer/answer/9866151?hl=en).
 

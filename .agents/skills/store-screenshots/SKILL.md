@@ -25,6 +25,8 @@ captions and composes captures, with one visual identity (theme) per app.
 An app can have both. They share the storyboard and the claims, not the files.
 
 References, read only when the step needs them:
+- `references/apple-sizes.md` before selecting simulator and upload sets.
+- `references/first-image.md` for the required pilot before localizing a new direction.
 - `references/fshots.md`: `store_shots.yaml`, every `fshots` command, the kit, tests,
   measured cost.
 - `references/generator.md`: running `s4m`, the `promo.json` / theme / slides reference,
@@ -34,8 +36,8 @@ References, read only when the step needs them:
 
 ## Devices: rules that protect other work
 
-- **Simulators:** only the dedicated "ASC 6.9" (iPhone) and "ASC 13" (iPad) simulators
-  named in `store_shots.yaml`, one booted at a time. `capture` exits 3 when any simulator
+- **Simulators:** only dedicated ASC simulators named in `store_shots.yaml` and selected
+  with `references/apple-sizes.md`, one booted at a time. `capture` exits 3 when any simulator
   is booted, because that usually means another session is capturing. Never pass
   `--shutdown-others` on your own: first check that no other session is running a capture
   (`xcrun simctl list devices booted`, the other sessions in this app), and ask the owner
@@ -74,51 +76,63 @@ References, read only when the step needs them:
    4. `depth`: modes, content variety, customisation.
    5. `value`: why keep it (collection, progress, history).
    For games, images 1–3 are gameplay. Never invent a feature to fill a slot.
-3. **Capture real screens per locale**, in the same state in every locale.
+3. **Validate the first image, then capture the selected markets.** Start with real
+   source-locale captures. For new designs or changes to the first image, follow
+   `references/first-image.md` before batch capture or translation. Render 2–3 candidates,
+   compare to five competitors at the measured store size with `scripts/compare_hooks.py`,
+   score clarity, readability and differentiation, then record the choice. Use the same
+   product state in every locale. Select locales with the ASO market and cost table.
    - App Store path: `fshots.sh capture` with a harness built on the kit (new harness:
      `kit/README.md` and `references/harness-lessons.md`).
    - Play path: the app's own capture script or in-app grabs; on the phone, follow
      "Devices" above.
 4. **Copy.** Write the source locales (en and fr) yourself, from step 1's facts. Copy is
    adapted per locale rather than translated literally; brand names stay as in the app.
-   Other locales: "Caption translation" below.
+   Other locales: "Caption translation" below. Run `fshots.sh copy-check -v` for the complete
+   set including feature graphic copy before final rendering. Use the Play config for Play.
 5. **Render**, then read the QA report and LOOK at the images:
    - App Store path: `fshots.sh refresh` (or `render --locales …`), then "Refresh and
      accept" below.
    - Play path: `s4m run …` (`references/generator.md`), then `qa_report.md`,
      `contact_<locale>_phone.jpg`, `contact_all_phone.jpg` and a few full-size images,
      including the longest languages (de, ru, fr) and CJK (zh, ko). Fix the copy or theme
-     and re-render only what you touched with `slides=`/`locales=`.
+     and preview changes with `slides=`/`locales=`. Inspect `contact_feature_graphics.jpg` and tablet sheets too.
 6. **Show the owner** the contact sheets (or `sheet.jpg`) before anything is uploaded.
-7. **Export** (`export=true` writes into `export_dir`; the App Store path installs into
-   `assets/appstore/<version>/`). Commit only when asked.
+7. **Export** complete sets only. Remove `slides=` before using `export=true`. A locale
+   or device filter can narrow which full sets go to `export_dir`. QA errors block export,
+   as do warnings in strict mode. Verify the final count and order. The App Store path
+   installs into `assets/appstore/<version>/`. Commit only when asked.
 8. **Upload, only with explicit approval.**
    - App Store: hand over to `app-store-release` (screenshots step). Upload the tier-P
      locales' copied sets too: an empty slot shows the primary language's screenshots.
    - Play: `<flutterforge>/scripts/fplay.sh` (see `play-store-aso`'s
-     `references/publishing.md`): `check -v`, `diff`, then `push --images-only` saves every
-     language's phone / tablet sets and feature graphic as a draft in one edit and skips
+     `references/publishing.md`): `check -v`, `diff --images-only`, then inspect Publishing overview. Only after
+     checking pending changes and scope, `push --images-only --pending-checked` saves selected
+     languages' phone / tablet sets and feature graphic as a draft in one edit and skips
      identical sets. Default layout: `<images>/<locale>/{phone,tablet7,tablet10}/*.png` +
      `feature_graphic.png` (upload order = file-name order). Sending for review
-     (`push --submit`) needs its own yes (`play-store-aso`, "Submit for review"). Chrome
+     (`push --images-only --pending-checked --submit` with approved locale filters) needs its own yes (`play-store-aso`, "Submit for review"). Chrome
      (Store listing → language → Phone screenshots / Feature graphic) is the fallback
      without an API key. Translated listings without their own screenshots show the
      default language's.
 
 ## Refresh and accept (App Store path, no agent)
 
-1. `<flutterforge>/scripts/fshots.sh refresh > build/store_shots/refresh.log 2>&1` in the
+1. Create the log directory with `mkdir -p build/store_shots`. Run
+   `<flutterforge>/scripts/fshots.sh refresh > build/store_shots/refresh.log 2>&1` in the
    background (`refresh --fresh` after a UI change or for a new app version). Expect
    minutes, not seconds: render takes ~4–9 min per app and capture ~30 s–3 min per locale
    per device, so a silent wait is not a hang.
 2. Read `tail -8` of the log. Each stage prints one `FSHOTS <cmd> ok|fail …` line.
-3. If `diff` lists changes, look at `build/store_shots/sheet.jpg`.
+3. With `baseline=initial`, `refresh` skips `diff` and creates `sheet --all`. Inspect every
+   image in `build/store_shots/sheet.jpg`. On later runs inspect the changed sheet and
+   use `sheet --all` if any changes were omitted.
 4. `fshots.sh accept` only when all of these hold, because `accept` checks nothing and
    records whatever is rendered as the new baseline:
    - `refresh` exited 0 and the log has no `ERR` line;
    - `qa` reported no problems (run `fshots.sh qa -v` and read any `WARN`);
-   - `diff` lists only the shots you expected to change (new copy, the changed screen),
-     and `sheet.jpg` shows them right;
+   - on the initial run the complete sheet matches the storyboard. On subsequent runs
+     `diff` lists only expected changes and `sheet.jpg` shows them correctly.
    - `copy-check` passes if any caption changed.
    Otherwise fix the cause (a flaky step: one locale log, see "Who does what") and
    re-run only that locale or device.
@@ -145,13 +159,13 @@ translators, a blocking gate):
    at the longest locales (de, ru, fr) and at CJK.
 
 `copy-check` blocks (exit 1) on:
-- a slide or field missing (the generator would silently show the fallback language);
+- a missing slide, feature graphic copy key or required field,
 - unbalanced `*`, or a `\n` at the start or end or next to a space;
 - more lines than the theme's `max_lines`;
 - a ja/zh headline run (between break points such as `、・，` or `\n`) wider than
   `copy.cjk_line_units` (default 22, i.e. 11 full-width characters): ja uses `keep-all`,
   so the whole headline shrinks; zh breaks mid-word. Add a `\n`;
-- a width over budget (East Asian wide = 2 units; default 1.4× the widest source per
+- a width over budget (East Asian wide = 2 units; configured ratio × the widest source per
   field; per-layout absolute caps in `copy.budget_by_layout`);
 - a number of the first source missing from the translation (thousands separators and
   native digits are normalised; extra digits are fine, e.g. "3" for a spelled-out
@@ -189,13 +203,13 @@ It warns on:
 - On dark backgrounds, set `device.halo` (e.g. `"rgba(167,123,243,0.28)"`) to separate
   dark frames from the background. Sub lines: `text.sub_size` ≥ 4 and a light `muted`.
 - QA warns when the largest product UI covers less than 18% of the image.
-- Tablets (`tablet7`, `tablet10`) reuse the phone layouts; with only phone captures, the
-  phones sit on tablet canvases. Real tablet captures are better for Play's large-screen
-  quality and featuring, so tell the owner which one you shipped.
+- For Play tablets use the dedicated native capture sequence in `references/generator.md`.
+  Show the full tablet interface without extra text. If unavailable, leave that device out
+  and check the approved upload folders for older sets before running `fplay`.
 
 ## QA, and what it can't do
 
-The generator's QA checks size, mode (no alpha), file size, Play's 2:1 ratio and
+The generator's QA checks size, mode (no alpha), file size, Play's 2.3:1 ratio and
 320–3840 px sides, images that fail to load, text overflow after auto-fit and headlines
 shrunk to their minimum, headline size at Play's carousel scale, text near the edges or
 over product UI, phones cropped without `bleed`, contrast, fonts (tofu is an error;

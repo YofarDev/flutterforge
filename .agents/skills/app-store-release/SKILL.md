@@ -84,7 +84,7 @@ later builds work. Log it.
 
 ## Phase 4 — listing
 
-Directory per app: `<app>/docs/app-store/metadata/` (pulled/pushed by
+Directory per app: `<app>/metadata/` (pulled/pushed by
 `asc metadata pull|push`, see `asc-metadata-sync`). Start from the Play listing
 (`play-store-aso` output) but rewrite for App Store fields:
 
@@ -92,22 +92,19 @@ Directory per app: `<app>/docs/app-store/metadata/` (pulled/pushed by
 | --- | --- | --- |
 | Name | 30 | brand + key term |
 | Subtitle | 30 | no repeat of name words |
-| Keywords | 100 | comma, no spaces, no name/subtitle words, no plurals dupes (`asc-aso-audit`) |
+| Keywords | 100 | comma-separated terms of 3+ characters, no spaces around commas or repeated name/subtitle words |
 | Promotional text | 170 | editable without review |
 | Description | 4000 | not indexed for search; subscription terms + EULA/privacy links if IAP |
-| What's New | 4000 | `asc-whats-new-writer` |
+| What's New | 4000 | Omit for initial publication. Required on updates via `asc-whats-new-writer`. |
 
-Screenshots: real app captures; required iPhone 6.9"/6.5" class
-(1320×2868 / 1290×2796 / 1284×2778 — confirm current list with
-`asc screenshots sizes`), plus 13" iPad (2064×2752) if iPad is supported.
-Make them with `store-screenshots`, validate with `asc-screenshot-resize`.
+Use real captures and follow [the shared Apple screenshot size guide](../store-screenshots/references/apple-sizes.md)
+for capture and upload sets. Run the first-image comparison in `store-screenshots` before localizing a new design.
 The pipeline is `<flutterforge>/scripts/fshots.sh`, configured by `store_shots.yaml`
 at the app root (see `store-screenshots`'s `references/fshots.md`).
 
 Model routing for screenshots:
 - **Refresh:** no agent. Run `fshots.sh refresh` in the background, read its summary
-  lines and, only when shots changed, `build/store_shots/sheet.jpg`. Then
-  `fshots.sh accept`.
+  lines, inspect the initial or changed sheet and follow the acceptance checks in `store-screenshots`.
 - **First harness for an app:** Sonnet, medium effort, from the kit
   (`store-screenshots/kit/`).
 - **Flaky capture step:** Haiku or zcode, fed only that locale's log.
@@ -116,12 +113,13 @@ Model routing for screenshots:
 Upload the tier-P locales' copied sets too: an empty slot shows the primary language's
 screenshots.
 
-Localise listing for each app locale (`asc-localize-metadata`), including
+Localise the selected markets from `app-store-aso/references/target-languages.md` §4 (`asc-localize-metadata`), including
 keywords per locale (not a copy of en).
 
-Validate before any push (0 violations required):
-`uv run python -I <this skill>/scripts/validate_metadata.py <app> [--subscription] --categories "<primary>,<secondary>"`
-(categories from `listing-notes.md`; read its WARN lines too).
+Validate before any push. Choose exactly one flag from release history. Use `--first-release` for the first publication and `--update` for all later versions. Require at least one checked locale and zero violations.
+For an update from the app root with `SKILL` pointing to this folder, run
+`uv run python -I "$SKILL/scripts/validate_metadata.py" . --update --categories "$CATEGORIES"`.
+Use English category names from `listing-notes.md`, comma-separated. Add `--subscription` where applicable. Read every warning.
 Drafts for review notes, privacy label and age rating live next to the metadata
 (`docs/app-store/listing-notes.md`); resolve every VERIFY item before Phase 5.
 

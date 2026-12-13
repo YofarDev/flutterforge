@@ -857,15 +857,20 @@ def run_generator(engine, promo_path, locales, out_dir, log_path):
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "w", encoding="utf-8") as fh:
         try:
-            subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env)
+            result = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env)
         except OSError as exc:
             fh.write("failed to start generator: %s\n" % exc)
             return None
-    return newest_run(out_dir)
+    run = newest_run(out_dir)
+    if result.returncode and run and not qa_issues(run)[0]:
+        return None
+    return run
 
 
 def newest_run(out_dir):
-    runs = [p for p in Path(out_dir).glob("app_store_promo_generator/*/*") if p.is_dir()]
+    # Script4Me prefixes the script name. The standalone uv engine does not.
+    runs = [p.parent for pattern in ("app_store_promo_generator/*/*/qa_report.json", "*/*/qa_report.json")
+            for p in Path(out_dir).glob(pattern)]
     return max(runs, key=lambda p: (p.stat().st_mtime, p.name)) if runs else None
 
 
@@ -893,6 +898,9 @@ def install_renders(cfg, dev, run_dir, locales, out):
         files = sorted(sub.glob("*/*.png")) if sub.is_dir() else []
         if not files:
             out.err("%s/%s: generator produced no images" % (dev.key, loc))
+            continue
+        if len(files) != dev.promo.expected_count():
+            out.err("%s/%s: incomplete render, expected %d images" % (dev.key, loc, dev.promo.expected_count()))
             continue
         dst = cfg.version_dir() / loc / dev.folder
         if dst.exists():
@@ -934,7 +942,8 @@ def cmd_render(ctx):
         total_warn += warns
         for loc, slide, msg in errors:
             out.err("%s %s %s %s" % (dev.key, loc, slide, msg))
-        total_images += install_renders(cfg, dev, run, gen_locs, out)
+        if not errors:
+            total_images += install_renders(cfg, dev, run, gen_locs, out)
         if (run / "qa_report.md").is_file():
             last_report = run / "qa_report.md"
     return out.summary(devices=len(devices), locales=len(locs), images=total_images,
@@ -1521,6 +1530,13 @@ def cmd_copy_check(ctx, font_index=None):
             emit("err", "%s: promo has no copy_dir" % dev.promo_path.name)
             continue
         prim_data = load_loc(promo, primary) if primary else None
+        slides = list(promo.slides)
+        feature = promo.data.get("feature_graphic")
+        if feature:
+            slides.append({"id": feature.get("copy", "feature"),
+                           "layout": feature.get("layout", "feature_split"),
+                           "text": {**(feature.get("text") or {}), "position": "left",
+                                    "max_lines": feature.get("max_lines", 3)}})
         if primary and not isinstance(prim_data, dict):
             emit("err", "source %s: copy file missing or invalid in %s" % (primary, promo.copy_dir))
             prim_data = None
@@ -1538,14 +1554,14 @@ def cmd_copy_check(ctx, font_index=None):
             if lang not in banned_cache:
                 banned_cache[lang] = banned_patterns(lang, banned_extra)
             banned = banned_cache[lang]
-            for slide in promo.slides:
+            for slide in slides:
                 sid = slide.get("id")
                 layout = slide.get("layout", "hero")
                 tcfg = promo.text_cfg(slide)
                 if tcfg.get("position") == "none":
                     continue
                 if sid not in data:
-                    emit("err", "%s %s: slide missing (generator would fall back to English)" % (loc, sid))
+                    emit("err", "%s %s: slide missing (local copy required)" % (loc, sid))
                     continue
                 entry = data[sid]
                 parts = entry_parts(entry)
@@ -1598,7 +1614,7 @@ def cmd_copy_check(ctx, font_index=None):
                                 if m:
                                     emit("warn", "%s %s.%s: policy wording '%s' (ranking, price, promotion or call to "
                                          "action)" % (loc, tag, field, m.group(0)))
-                    required = set(pp.keys()) & set(KNOWN_FIELDS) if pp else {"headline"}
+                    required = (set(pp.keys()) & set(KNOWN_FIELDS) if pp else set()) | {"headline"}
                     for field in sorted(required):
                         if field not in part:
                             emit("err", "%s %s.%s: field missing" % (loc, tag, field))
@@ -1735,11 +1751,15 @@ def cmd_status(ctx):
 def cmd_refresh(ctx):
     cfg, out = ctx.cfg, ctx.out
     ok = True
+    initial = find_baseline(cfg) is None
     stages = [("capture", cmd_capture), ("render", cmd_render), ("copy-parents", cmd_copy_parents),
-              ("qa", cmd_qa), ("diff", cmd_diff), ("sheet", cmd_sheet)]
+              ("qa", cmd_qa)]
+    if not initial:
+        stages.append(("diff", cmd_diff))
+    stages.append(("sheet", cmd_sheet))
     for name, fn in stages:
         if name == "sheet":
-            ctx.args.all = False
+            ctx.args.all = initial
         sub = Ctx(cfg, ctx.args, Out(name, ctx.args.verbose))
         rc = fn(sub)
         if rc != 0:
@@ -1747,7 +1767,8 @@ def cmd_refresh(ctx):
             if name in ("capture", "render"):
                 break
     sheet = cfg.work_dir / "sheet.jpg"
-    return out.summary(ok, sheet=sheet if sheet.is_file() else "none")
+    return out.summary(ok, baseline="initial" if initial else "existing",
+                       sheet=sheet if sheet.is_file() else "none")
 
 
 # --------------------------------------------------------------------------- #

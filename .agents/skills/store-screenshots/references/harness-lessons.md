@@ -6,7 +6,7 @@ Loaded on demand from `SKILL.md` when building or fixing a capture harness. Fold
 ## Simulators
 
 - Use only the dedicated App Store simulators, named in each app's `store_shots.yaml`
-  (`simulator:` + `udid:`): "ASC 6.9", an iPhone 17 Pro Max (1320×2868), and "ASC 13", an
+  (`simulator:` + `udid:`). Check `apple-sizes.md` for target selection. Existing devices include "ASC 6.9", an iPhone 17 Pro Max (1320×2868), and "ASC 13", an
   iPad Pro 13" (2064×2752). Copy their UDIDs from an existing app's `store_shots.yaml`, or
   find them with `xcrun simctl list devices | grep ASC`; never hard-code them in a skill.
 - Boot one at a time (`capture` enforces it). Screenshot pixels are 3× points on the
@@ -44,8 +44,7 @@ paywall art) over procedural backgrounds; no stock images.
   silently, so read the renderer warnings.
 - The `full_bleed` headline scrim covers the top ~42%. Use `ui_card` or a crop when a face
   sits at the top.
-- Its "aspect ratio above 2:1" error is a Play rule (`render` ignores it for App Store
-  sizes).
+- Play allows up to 2.3:1 for standard screenshots. Check Apple sets with `apple-sizes.md`.
 - Unknown locales are a hard error, so every R/C locale must be in the promo `locales`.
 - Missing copy or screens fall back to `fallback_locale` with only a warning. `copy-check`
   and `qa` catch both.

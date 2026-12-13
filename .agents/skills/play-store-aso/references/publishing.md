@@ -1,7 +1,6 @@
 # Publishing a Play listing
 
-Read this before §6–7 of the skill. `fplay.sh` (Play Developer API) is the default; Claude in
-Chrome is the fallback for what the API cannot do.
+Read this before §6–7 of the skill. `fplay.sh` (Play Developer API) is the default; a browser is the fallback for what the API cannot do.
 
 `<flutterforge>` is the FlutterForge template checkout: the folder that holds
 `scripts/fplay.sh`. The tool is not copied into generated apps, so run it from the app root as
@@ -25,13 +24,35 @@ images: docs/play-store/store-assets/{locale}        # phone/, tablet7/, tablet1
 |---|---|
 | `check -v` | Offline gate: limits, metadata-policy lint, image format/alpha/size/dimensions, screenshot eligibility. `ERR` lines block `push`; `WARN` lines (shown with `-v`) need a human look. |
 | `diff` | Read-only: `NEW`/`TEXT`/`IMAGES`/`LIVE-ONLY` lines, and `build/play_listing/plan.json`. |
-| `push` | Uploads what differs, validates, commits **as a draft** (changes not sent for review). |
-| `push --submit` | Same, but the commit **sends the changes for review**. §7 only. |
+| `push --pending-checked` | Uploads what differs, validates, commits **as a draft** (changes not sent for review). |
+| `push --pending-checked --submit` | Same, but the commit **sends the changes for review**. §7 only. |
 | `push --validate-only` | Uploads and validates, then discards everything. |
 | `pull` | Live listing to `build/play_listing/live/<locale>.txt` (same section format) + `images.json`. |
-| `notes FILE --track production --version-code N` | "What's new" from `<xx-YY>...</xx-YY>` blocks; draft by default, `--submit` like `push`. |
+| `notes FILE --track production --version-code N --pending-checked` | "What's new" from `<xx-YY>...</xx-YY>` blocks; draft by default, `--submit` like `push`. |
 
 Options: `--locales a,b`, `--text-only`, `--images-only`, `--force-images`, `--jobs N`.
+
+### Before every write
+
+1. Inspect Play Console → Publishing overview for the exact package immediately before
+   committing. Record pending and in-review items, managed publishing status and scope.
+   A trusted owner report can supply this when the browser is unavailable. The API cannot
+   enumerate pending changes. Wait for active review to finish. Stop if scope is unknown
+   or unrelated items lack approval.
+2. Confirm the result with `--pending-checked` on both `push` and `notes` (except
+   `--validate-only`). Omitting it exits 2 before creating an edit. This flag attests
+   to the Console check. Submission still requires explicit approval. Repeat the check
+   on retries. Every commit, including the draft probe, sends `ERROR_IF_IN_REVIEW`.
+3. Reuse the approved filters for diff and push. Notes merge by language with the target
+   release, preserving omitted locales. Confirm the track and version code. Use
+   `notes FILE --version-code N --locales fr-FR --validate-only` for a dry run.
+4. Even `pull` and `diff` open temporary edits. Concurrent local fplay runs for the
+   same package and service account exit 3 while busy. Coordinate other machines,
+   OS users and external tools separately. A concurrent commit or Console change can
+   invalidate an edit. Refresh the diff before retrying.
+
+See [edits.commit](https://developers.google.com/android-publisher/api-ref/rest/v3/edits/commit)
+and [edit lifetime](https://developers.google.com/android-publisher/edits).
 
 ### Drafts and submission
 
@@ -41,7 +62,7 @@ Options: `--locales a,b`, `--text-only`, `--images-only`, `--force-images`, `--j
   through, and it needs the owner's explicit yes (§7).
 - Managed Publishing does NOT make the API accept drafts (verified on who_made_this_movie,
   2026-12-01). It holds approved changes until the owner clicks Publish, so with it on,
-  `push --submit` is a safe submission: ask once, then push.
+  approval and the pending-change check are still required.
 - A commit with `--submit` also sends changes already pending in Publishing overview, and the
   API cannot list them. Before any `--submit`, the owner (or Chrome, read-only) checks
   Publishing overview and reports what is pending.
@@ -75,8 +96,7 @@ Exit 3 with "no service-account key" means this is missing:
 
 Use Chrome only for what the API cannot do (list above) or when the owner has no key.
 
-Load in one ToolSearch: `tabs_context_mcp, navigate, computer, read_page, find, form_input,
-get_page_text, javascript_tool`.
+Use available browser controls to inspect the visible Console and verify each saved field.
 
 ### Account
 

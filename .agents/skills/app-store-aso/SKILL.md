@@ -14,8 +14,8 @@ Read before anything else:
 2. `references/apple-aso-rules.md`: every rule with a source URL and a label APPLE / REC / OBS / UNVERIFIED.
 3. `references/practitioner-observations.md` when planning changes or reading analytics (indie field reports, 2026,
    tagged DATA / CONSENSUS / VENDOR / CONTESTED; all OBS, never Apple facts).
-4. `references/target-languages.md` when choosing locales (24 app languages by default, about 30 listing locales with the
-   regional variants, translation pipeline, screenshot tiers).
+4. `references/target-languages.md` when choosing locales (market evidence and recurring cost in §4,
+   candidate locales, translation pipeline and screenshot tiers).
 5. `references/audit-template.md` before writing the audit.
 
 Apple does not publish its ranking algorithm. Never present an OBS or UNVERIFIED item as an Apple ranking factor. Every
@@ -97,7 +97,7 @@ keyword dump.
    `uv run python -I $SKILL/scripts/itunes_search.py --country us,gb,fr --terms-file intents.txt --out <output folder>/<date>-search.md`.
    It spaces calls (Apple documents ~20/min), caches per day, and writes per storefront x phrase the top results and the
    long-tail screen: how many of the top 10 have < 500 ratings, how many 10k+, how many names hold the exact phrase (OBS
-   heuristic: mostly < 500 = winnable for a new app; several 10k+ = not yet). The API order is not the in-app ranking:
+   heuristic: mostly < 500 suggests an opportunity, several 10k+ suggest competition, missing counts mean insufficient data). The API order is not the in-app ranking:
    never write "ranks #n". Autocomplete (typing the phrase slowly in the App Store) is the screen's third test: ask the owner
    or write "not checked".
 3. **Subtitles and IAP** are not in the API: read `https://apps.apple.com/<cc>/app/id<ID>` for the 3-5 closest apps only
@@ -124,7 +124,7 @@ Question: "do we appear for the right searches?" Per locale:
    and the validator (section 5).
 3. **Coverage matrix**: intents x fields: covered, covered only by combination (OBS: Apple combines words of one
    localization), missing. Flag generic or unproven words (`app`, `free`, feature words nobody searches).
-4. **Budget**: keywords >= 90/100 used; subtitle 20-30; name not stuffed.
+4. **Budget**: report unused space. Add only terms backed by a relevant intent. Each comma-separated keyword must exceed two characters. Prefer a shorter field over filler. Keep the subtitle clear within 30 characters.
 5. **Competitor naming pattern**: which terms top apps put in name/subtitle (e.g. maker/creator). Never remove a proven intent
    phrase (the category term people search) from the name to make room for a slogan (OBS: field reports saw rank and downloads
    drop and recover only when it came back).
@@ -175,23 +175,27 @@ Rate each finding: impact / confidence / effort (high-medium-low); separate fact
 ## 5. Write metadata (asc canonical) and validate
 
 Change policy: change a field only when the audit shows a clear improvement backed by evidence (competitor pattern, rule
-violation, unused budget, false claim). Otherwise leave it and say why. Hypotheses stay labeled.
+violation, uncovered relevant intent, false claim). Otherwise leave it and say why. Hypotheses stay labeled.
 
 Rules (details in the rules file): name = brand + best niche phrase; subtitle = value statement without name words; keywords =
 specific, comma without spaces, no name/subtitle/category words, no plural duplicates, no trademarks or competitors,
->= 90/100; promo text uses most of 170; description opens strong; remove any claim not true on iOS.
+each term longer than two characters, no minimum fill target. Open the description with the main benefit and remove claims unsupported on iOS.
 
 1. Write every proposed change to `<output folder>/<date>-proposals.json`: `[{"file", "field", "old", "new", "evidence",
    "label"}]`, `old` being the exact current string.
-2. Apply all proposals to a scratch copy of `metadata/` and validate it **together** (words moved into a longer CJK subtitle
+2. Determine release type from ASC or release history, independently of analytics access.
+   Use `--first-release` only for the initial publication and `--update` for later submissions.
+   Never guess from the version string. For updates write localized `whatsNew` first (1–4000 characters).
+   Apply all proposals to a scratch copy of `metadata/` and validate it **together** (words moved into a longer CJK subtitle
    can make keyword substrings repeat it, which row-by-row checks miss):
 
    ```bash
-   uv run python -I $SKILL/../app-store-release/scripts/validate_metadata.py <repo or scratch copy> \
-       [--subscription] --categories "<primary>,<secondary>"
+   # Example for a subscription update. Adjust the flags for the actual app.
+   uv run python -I "$SKILL/../app-store-release/scripts/validate_metadata.py" "$APP_REPO" \
+       --update --subscription --categories "$CATEGORIES"
    ```
 
-   It must print `0 violations` and exit 0. Read every `WARN` (keyword bytes > 100, subtitle repeating a name word) and fix it
+   Point `APP_REPO` at the scratch root containing `metadata/`, set `CATEGORIES` to the comma-separated English category names and omit `--subscription` when inapplicable. The validator must check at least one locale, print `0 violations` and exit 0. Read every `WARN` (keyword bytes > 100, subtitle repeating a name word) and fix it
    or say in the audit why it stays. It does not check: category words outside en-* locales (the localized category names),
    truthfulness, wrong-intent keywords. Those are sections 1 and 3.8. Optionally run `asc metadata validate --dir ./metadata`
    and the `asc-aso-audit` offline phase when `asc` is installed.
@@ -211,13 +215,12 @@ new app's launch spike (first ~2 weeks).
   The name usually stays brand + a local niche phrase.
 - Per locale, repeat sections 2-5 with local intents and local competitors (FR example: "bulle bd", "créer une bd",
   "phylactère").
-- Prioritise real markets and languages the app serves; not every UI language needs a listing, but each listing needs matching
-  screenshots.
+- Record the market evidence, cost per release and decision for each proposed locale using `references/target-languages.md` §4. Budget for matching screenshots.
 - In every locale, check for keywords naming features the app lacks (stickers, filters, AI) and remove them (2.3.7).
 - Adding a localization needs a new version and screenshots; the current number of supported localizations is in the rules
   file section 5.
 - What's New: `asc-whats-new-writer`; never on the first version (the validator forbids `whatsNew` there).
-- Screenshots: `store-screenshots` (owner's generator), sized and validated with `asc-screenshot-resize`.
+- Screenshots: use `store-screenshots` and its `references/apple-sizes.md` for target selection and validation.
 
 ## 7. [POST-LAUNCH] Experiments, CPP, analytics
 

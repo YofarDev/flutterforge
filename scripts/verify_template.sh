@@ -101,7 +101,7 @@ fi
 # -- 3b. Store-screenshot pipeline unit tests (scripts/fshots.py; pytest via uv) -
 step "store-shots pipeline unit tests (tools/test_fshots.py)..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' --with fonttools \
-       pytest -q -p no:cacheprovider tools/test_fshots.py ); then
+       pytest -q -p no:cacheprovider tools/test_fshots.py tools/test_promo_generator.py ); then
   ok "fshots tests passed"
 else
   fail "fshots tests failed."
@@ -111,7 +111,7 @@ fi
 # -- 3c. Play listing API tool unit tests (scripts/fplay.py; fake client) ------
 step "Play listing tool unit tests (tools/test_fplay.py)..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' \
-       pytest -q -p no:cacheprovider tools/test_fplay.py ); then
+       pytest -q -p no:cacheprovider tools/test_fplay.py tools/test_play_search.py ); then
   ok "fplay tests passed"
 else
   fail "fplay tests failed."
@@ -119,9 +119,9 @@ else
 fi
 
 # -- 3d. App Store search script unit tests (app-store-aso skill; no network) ---
-step "App Store search script unit tests (tools/test_itunes_search.py)..."
+step "App Store search and metadata tests..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \
-       pytest -q -p no:cacheprovider tools/test_itunes_search.py ); then
+       pytest -q -p no:cacheprovider tools/test_itunes_search.py tools/test_validate_metadata.py ); then
   ok "itunes_search tests passed"
 else
   fail "itunes_search tests failed."

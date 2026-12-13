@@ -121,12 +121,13 @@ PARAMETERS = [
 CANVASES = {
     "phone": (1080, 1920),
     "phone_landscape": (1920, 1080),
-    "tablet7": (1200, 1920),
-    "tablet10": (1600, 2560),
+    "tablet7": (1080, 1920),
+    "tablet10": (1440, 2560),
 }
 FEATURE_SIZE = (1024, 500)
 ASSET_HOST = "http://promo.local"
-PLAY_LIMITS = {"min_side": 320, "max_side": 3840, "max_ratio": 2.0, "max_bytes": 8 * 1024 * 1024}
+PLAY_LIMITS = {"min_side": 320, "max_side": 3840, "max_ratio": 2.3, "max_bytes": 8 * 1024 * 1024}
+TABLETS = {"tablet7", "tablet10"}
 
 # Words Google Play's metadata policy rejects in store graphics (rankings,
 # prices, calls to action). Warnings only: a human judges the context.
@@ -363,6 +364,7 @@ class Config:
         kicker_font = deep_merge(self.theme["fonts"]["body"], self.theme["fonts"].get("kicker") or {})
         self.theme["fonts"]["kicker"] = kicker_font
         self.slides = data.get("slides") or []
+        self.tablets = data.get("tablets") or {}
         self.feature = data.get("feature_graphic")
         self.output = data.get("output") or {}
         self.qa = data.get("qa") or {}
@@ -1466,8 +1468,6 @@ class Job:
         self.report = Report()
         self.run_dir = Path(out_root) / cfg.slug / (os.environ.get("SCRIPT4ME_RUN_ID") or time.strftime("%Y%m%d_%H%M%S"))
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        self.work = Path(tempfile.mkdtemp(prefix="promo_"))
-        self.assets = Assets(self.work)
         self.outputs = {}  # (locale, device) -> list of dicts
         self.features = {}
         fmt = (params.get("output_format") or cfg.output.get("format") or "png").lower()
@@ -1478,12 +1478,29 @@ class Job:
         if missing:
             raise PromoError(f"Unknown locale(s): {', '.join(missing)}. Config has: {', '.join(cfg.locales)}")
         wanted_slides = [x.strip() for x in (params.get("slides") or "").split(",") if x.strip()]
+        if params.get("export") and params.get("slides"):
+            raise PromoError("Slide previews cannot be exported. Render the complete set without slides=.")
+        if params.get("export") and not cfg.export_dir:
+            raise PromoError("Export requires export_dir.")
         self.slides = [s for s in cfg.slides if not wanted_slides or s["id"] in wanted_slides]
+        if set(wanted_slides) - {s["id"] for s in self.slides}:
+            raise PromoError("Unknown slide id in slides=.")
         devices = [x.strip() for x in (params.get("devices") or "").split(",") if x.strip()]
         self.devices = devices or list(cfg.output.get("devices") or ["phone"])
         for device in self.devices:
+            if not self.slides and device not in TABLETS and not cfg.feature:
+                raise PromoError("No screenshots or feature graphic configured.")
+            if device in TABLETS:
+                ids = cfg.tablets.get(device)
+                if (not isinstance(ids, list) or not 1 <= len(ids) <= 8 or
+                        not all(isinstance(s, str) and re.fullmatch(r"[\w-]+", s) for s in ids)):
+                    raise PromoError(f"Set tablets.{device} to 1–8 capture ids for this tablet.")
+                if wanted_slides:
+                    raise PromoError("Use devices=phone for slide previews. Tablets use separate captures.")
             if device not in CANVASES and not re.match(r"^\d+x\d+$", device):
                 raise PromoError(f"Unknown device '{device}'. Use {', '.join(CANVASES)} or WxH.")
+        self.work = Path(tempfile.mkdtemp(prefix="promo_"))
+        self.assets = Assets(self.work)
 
     def canvas(self, device):
         if device in CANVASES:
@@ -1523,6 +1540,12 @@ class Job:
         with Renderer(self.params.get("browser"), self.assets) as renderer:
             for device in self.devices:
                 width, height = self.canvas(device)
+                if device in TABLETS:
+                    for locale in self.locales:
+                        files = self.render_tablet(locale, device)
+                        self.outputs[(locale, device)] = files
+                        render_count += len(files)
+                    continue
                 groups = self.groups()
                 offsets, strip_w = self.strip_offsets(width, groups)
                 for locale in self.locales:
@@ -1544,10 +1567,38 @@ class Job:
         self.set_checks()
         self.contact_sheets()
         report_md = self.write_reports(time.time() - started, render_count)
-        if self.params.get("export"):
-            self.export()
-        shutil.rmtree(self.work, ignore_errors=True)
         return report_md
+
+    def render_tablet(self, locale, device):
+        """Fit each native tablet capture, preserving the full UI and orientation."""
+        from PIL import Image, ImageOps
+        from io import BytesIO
+
+        dest = self.run_dir / locale / device
+        dest.mkdir(parents=True, exist_ok=True)
+        records = []
+        for number, sid in enumerate(self.cfg.tablets[device], 1):
+            source = self.cfg.screens_dir / locale / device / f"{sid}.png"
+            if not source.is_file():
+                self.report.error(locale, sid, f"missing tablet capture {source}", device)
+                continue
+            with Image.open(source) as image:
+                size = self.canvas(device)
+                if image.width > image.height:
+                    size = size[::-1]
+                art = ImageOps.pad(image.convert("RGB"), size, method=Image.Resampling.LANCZOS,
+                                   color=self.cfg.theme["colors"]["background"])
+            buf = BytesIO()
+            art.save(buf, "PNG")
+            path = dest / f"{number:02d}_{sid}.{self.fmt}"
+            self.save(buf.getvalue(), path)
+            record = {"slide": sid, "base": sid, "layout": "tablet", "path": str(path),
+                      "number": number, "screens": [sid], "copy": {}}
+            self.check_image(record, locale, device, *size, 0, {}, {}, buf.getvalue())
+            records.append(record)
+        if len(records) < 4:
+            self.report.warn(locale, "set", "Provide at least four native tablet captures", device)
+        return records
 
     def render_group(self, renderer, locale, device, width, height, slide, span, offset, strip_w, position):
         slide_id = slide["id"]
@@ -1615,6 +1666,8 @@ class Job:
         text_cfg["max_lines"] = fg.get("max_lines", 3)
         text_cfg["gap"] = fg.get("gap", 2.6)
         key = fg.get("copy", "feature")
+        if not (self.cfg.copy.get(locale) or {}).get(key):
+            self.report.error(locale, key, "missing local feature graphic copy", "feature")
         base_color, bg_html = build.background_html(0, width)
         body = [bg_html, build.decor_html(0, width, front=False)]
         body.append(build.text_html(text_cfg, self.cfg.copy_for(locale, key, self.report), 0, width, "feature"))
@@ -1668,11 +1721,11 @@ class Job:
             rep.error(locale, slide, f"size {w}x{h}, expected {width}x{height}", device)
         if mode not in ("RGB", "L"):
             rep.error(locale, slide, f"image mode {mode} (alpha not allowed)", device)
-        # The screenshot rules (sides, 2:1) don't apply to the feature graphic, which is fixed at 1024x500.
+        # The feature graphic has its own fixed size.
         if not feature and (min(w, h) < PLAY_LIMITS["min_side"] or max(w, h) > PLAY_LIMITS["max_side"]):
             rep.error(locale, slide, f"side outside {PLAY_LIMITS['min_side']}-{PLAY_LIMITS['max_side']} px", device)
         if not feature and max(w, h) / min(w, h) > PLAY_LIMITS["max_ratio"] + 1e-6:
-            rep.error(locale, slide, "aspect ratio above 2:1", device)
+            rep.error(locale, slide, "aspect ratio above 2.3:1", device)
         if size > PLAY_LIMITS["max_bytes"]:
             rep.error(locale, slide, f"file is {size / 1e6:.1f} MB (Play limit 8 MB)", device)
         for img in metrics.get("images", []):
@@ -1804,7 +1857,7 @@ class Job:
         for (locale, device), files in self.outputs.items():
             layouts = [f["layout"] for f in files]
             distinct = len(set(layouts))
-            if len(files) >= 4 and distinct < 3:
+            if device not in TABLETS and len(files) >= 4 and distinct < 3:
                 rep.warn(locale, "set", f"only {distinct} distinct layout(s) across {len(files)} images", device)
             for prev, cur in zip(files, files[1:]):
                 if prev["layout"] == cur["layout"] and prev["layout"] != "panorama" and prev["screens"] == cur["screens"]:
@@ -1825,8 +1878,8 @@ class Job:
         expected = self.cfg.output.get("count")
         if expected:
             for (locale, device), files in self.outputs.items():
-                if len(files) != expected and not self.params.get("slides"):
-                    rep.warn(locale, "set", f"{len(files)} images, config expects {expected}", device)
+                if device not in TABLETS and len(files) != expected and not self.params.get("slides"):
+                    rep.error(locale, "set", f"{len(files)} images, config expects {expected}", device)
         for (locale, device), files in self.outputs.items():
             if device.startswith("phone") and 0 < len(files) < 4 and self.cfg.category != "game":
                 rep.info(locale, "set", "Google recommends at least 4 phone screenshots (1080 px) for apps", device)
@@ -1994,21 +2047,28 @@ class Job:
         return report
 
     def export(self):
-        if not self.cfg.export_dir:
-            self.report.warn("*", "export", "export requested but the config has no export_dir")
-            return
+        if self.params.get("slides") or self.report.count("error"):
+            raise PromoError("Cannot export a partial or failed render.")
         for (locale, device), files in self.outputs.items():
+            if not files:
+                continue  # Feature-only jobs never replace the phone set.
             target = self.cfg.export_dir / locale / device
             target.mkdir(parents=True, exist_ok=True)
-            for old in target.glob("[0-9][0-9]_*.*"):
-                old.unlink()
-            for record in files:
-                shutil.copy2(record["path"], target / Path(record["path"]).name)
+            # Stage all copies first. Leave unrelated files and other devices alone.
+            with tempfile.TemporaryDirectory(dir=target) as temp:
+                staged = Path(temp)
+                for record in files:
+                    shutil.copy2(record["path"], staged)
+                names = {p.name for p in staged.iterdir()}
+                for f in staged.iterdir():
+                    f.replace(target / f.name)
+                for old in target.glob("[0-9][0-9]_*.*"):
+                    if old.suffix.lower() in (".png", ".jpg", ".jpeg") and old.name not in names:
+                        old.unlink()
         for locale, record in self.features.items():
             target = self.cfg.export_dir / locale
             target.mkdir(parents=True, exist_ok=True)
             shutil.copy2(record["path"], target / Path(record["path"]).name)
-        log(f"Exported to {self.cfg.export_dir}")
 
 
 # --------------------------------------------------------------------------- #
@@ -2029,10 +2089,15 @@ def process_files(file_paths, locales, slides, devices, output_format, skip_feat
     images = [p for p in file_paths if not p.lower().endswith(".json")]
     jobs = [load_config(p) for p in configs] if configs else [quick_config(images, headers, background_path)]
     failed = False
+    completed = []
     for cfg in jobs:
         log(f"Rendering {cfg.app_name} ({cfg.source})")
         job = Job(cfg, params, out_root)
-        job.run()
+        try:
+            job.run()
+        finally:
+            shutil.rmtree(job.work, ignore_errors=True)
+        completed.append(job)
         errors, warnings = job.report.count("error"), job.report.count("warning")
         summary = {"ok": errors == 0 and not (strict and warnings), "app": cfg.app_name, "run_dir": str(job.run_dir),
                    "errors": errors, "warnings": warnings, "report": str(job.run_dir / "qa_report.md"),
@@ -2045,6 +2110,9 @@ def process_files(file_paths, locales, slides, devices, output_format, skip_feat
         failed = failed or not summary["ok"]
     if failed:
         raise SystemExit(1)
+    if export:
+        for job in completed:
+            job.export()
 
 
 def main():

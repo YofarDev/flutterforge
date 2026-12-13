@@ -1,6 +1,6 @@
 ---
 name: play-store-aso
-description: Audit and optimise (optimize) a Google Play Store listing for one of the owner's apps. Research competitors and search intents, audit metadata and visual assets, identify ASO opportunities, rewrite title / short / full description, validate claims, character limits and the metadata policy, then optionally push it (text, screenshots, feature graphic, release notes, every language in one edit) as a draft with the Play Developer API tool `fplay.sh`, Claude in Chrome only for what the API cannot do. Use for "improve my Play Store listing", "ASO", "optimise / optimize store listing", "store description", "Play Store keywords", "rewrite the short description", "push the listing translations", "update listing in Play Console". Not for the Apple App Store (use app-store-aso) or for producing screenshots (use store-screenshots).
+description: Audit and optimise (optimize) a Google Play Store listing for one of the owner's apps. Research competitors and search intents, audit metadata and visual assets, identify ASO opportunities, rewrite title / short / full description, validate claims, character limits and the metadata policy, then optionally push it (text, screenshots, feature graphic, release notes, every language in one edit) as a draft with the Play Developer API tool `fplay.sh`, a browser only for what the API cannot do. Use for "improve my Play Store listing", "ASO", "optimise / optimize store listing", "store description", "Play Store keywords", "rewrite the short description", "push the listing translations", "update listing in Play Console". Not for the Apple App Store (use app-store-aso) or for producing screenshots (use store-screenshots).
 ---
 
 # Play Store ASO
@@ -24,8 +24,21 @@ undocumented ranking theory as a confirmed Google factor.
 Read `references/aso-rules.md` before research or copywriting. Read
 `references/publishing.md` before pushing anything (§6–7). For which languages to translate
 into, follow `../app-store-aso/references/target-languages.md` (sibling skill; 24 app languages
-by default, tier 3 on demand, no Play-only extras; Play locale codes and screenshot tiers
-there).
+as UI candidates, market selection in §4, Play locale codes and screenshot tiers there).
+
+## Choose the mode
+
+Record the package, market, language, release status and data access at the top of the audit.
+
+- **Pre-launch** (no public listing). Check local drafts, verified Android capabilities and
+  assets, then research public competitors. Skip unavailable Console and live-listing steps.
+  Record hypotheses, an experiment plan and the first measurement date. Leave baselines empty.
+  Use offline `check` once drafts exist. An initial Play publication needs the Console.
+- **Post-launch** (public listing). Compare the public page, the API snapshot and local
+  proposals. Follow `references/measurement.md` before proposing a change and at follow-up.
+  With no Console access, record the missing data and use only visible evidence.
+- For either mode, choose markets using the shared language reference §4. Only audit or
+  change the approved scope. Keep existing translations unless explicitly retired.
 
 ## Route the request
 
@@ -34,11 +47,11 @@ approval before anything reaches Play Console, a separate yes for review) apply 
 
 | Request | Steps |
 |---|---|
-| Full audit / "improve my listing" | §1–§6, §7 only if asked |
+| Full audit / "improve my listing" | §1–§5, §6–§7 only when requested and approved |
 | Copy only ("rewrite the short description") | §1 (facts the copy relies on), `pull` from §2, §5, then §6 if asked |
 | Push only ("push these translations", "publish it") | §5 checks and owner review of what changes, then §6. Never straight to `--submit` |
 | Assets only (screenshots, feature graphic) | `store-screenshots` skill to produce them; §2 visual audit; §6 `--images-only` |
-| Release notes | `fplay.sh notes` (see `references/publishing.md`), draft by default |
+| Release notes | `fplay.sh notes FILE --pending-checked` after the Console check in `references/publishing.md`, draft by default |
 
 ## Operating principles
 
@@ -67,7 +80,9 @@ Keep the evidence where it can be checked, in `docs/play-store/` of the app:
 |---|---|
 | `aso-research.md` | Dated sections: claim → source table (§1), competitor sheet (§3.1), keyword map (§3.2), the opportunity report (§4). |
 | `listing-<locale>-aso.txt` | The listing, sections `APP NAME (max 30)`, `SHORT DESCRIPTION (max 80)`, `FULL DESCRIPTION (max 4000)`. Edited in place; git keeps the history. |
-| `build/play_listing/live/` | `fplay.sh pull` snapshot of the live listing: the "before" of each round (not committed). |
+| `aso-changes.md` | Append one entry per change or experiment and its follow-up using `references/measurement.md`. |
+| `<date>-<country>-<language>-search.md` and `.json` | Reproducible public search snapshot from §3. |
+| `<repo>/build/play_listing/live/` | `fplay.sh pull` snapshot of the live listing: the "before" of each round (not committed). |
 
 Before overwriting a listing file that is not committed, commit it or copy it next to itself
 with a date suffix, so the previous round can be compared and rolled back.
@@ -105,8 +120,7 @@ Record each important marketing claim with its source in the claim → source ta
 video and image hashes in minutes. Without a key, use the Console in Chrome.
 
 **Public data only** (rating, rating count, install range, last update, how the listing
-renders): open `https://play.google.com/store/apps/details?id=<applicationId>` with
-`get_page_text`, and look at the actual screenshots and feature graphic, not their
+renders): open `https://play.google.com/store/apps/details?id=<applicationId>` in a browser, and look at the actual screenshots and feature graphic, not their
 descriptions.
 
 If something is not available, say so; do not infer it.
@@ -150,6 +164,22 @@ inspected, say so.
 ## 3. Research competitors and search intents
 
 ### 3.1 Competitors
+
+Use the public search helper from the app root. Set `SKILL` to this skill's directory.
+Use one local phrase per line, one invocation per market and a unique report path per round.
+
+```bash
+uv run python -I "$SKILL/scripts/play_search.py" --country FR --language fr \
+  --terms-file docs/play-store/intents-fr.txt --limit 10 \
+  --out "docs/play-store/$(date +%F)-FR-fr-search.md"
+```
+
+The Markdown and JSON include search URLs, app IDs, links and visible card labels.
+The helper caches results daily in `build/play_search/`, spaces requests by three seconds
+and stops on 403/429. Exit 1 means incomplete coverage. Inspect errors and use a public
+browser search if available. A consent page or changed markup gives no evidence about demand.
+Page order can include ads. Never infer organic position or volume. Verify details on the
+individual listing before citing them.
 
 Search Google Play for the relevant queries and pick about five apps that target the same
 audience, offer similar functionality or compete for the same intents. Record in the
@@ -273,7 +303,10 @@ Ask for approval before pushing anything to Play Console.
 Follow `references/publishing.md`. In short:
 
 1. `fplay.sh check -v`, then `fplay.sh diff`: show the owner what will change.
-2. `fplay.sh push`: saves a **draft** (not sent for review) for every language in one edit.
+2. Inspect Publishing overview before **any** commit, including drafts and notes. If review is
+   active, wait. If pending changes are unrelated or unknown, resolve scope before proceeding.
+   Only then use `fplay.sh push --pending-checked` with the same locale and field filters as
+   the approved diff. The default saves a **draft** for the selected languages in one edit.
    It refuses, before uploading anything, on an app that sends every change for review:
    then the only way through is §7.
 3. Chrome only for what the API cannot do (custom listings, experiments, alt text, category,
@@ -294,7 +327,7 @@ Before asking, explain:
 - Whether Managed Publishing is on. With it off, approved changes go public automatically.
   It is not available for an app's first publication.
 
-After the yes: `fplay.sh push --submit` (or the Chrome steps in `references/publishing.md`
+After approval and a fresh Publishing overview check, use `fplay.sh push --pending-checked --submit` (or the Chrome steps in `references/publishing.md`
 for a draft that is already saved). Never submit unrelated pending changes without explaining
 them and getting approval. Google's review takes hours to seven days or more: never promise a
 time.
@@ -312,6 +345,7 @@ time.
 
 ## 9. Monitoring
 
+Append the before/after record and decision in `aso-changes.md` using `references/measurement.md`.
 Recommend what to watch after the change (`references/aso-rules.md` §6 and §9): listing
 visitors, install conversion, acquisition by country and source, ratings, and Android Vitals
 including memory. Compare against the period before the change. Never claim that a number of

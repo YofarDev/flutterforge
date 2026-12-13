@@ -1,6 +1,6 @@
 """Validate App Store listing metadata in asc canonical layout.
 
-Usage: uv run python -I validate_metadata.py <app_repo> [--subscription]
+Usage: uv run python -I validate_metadata.py <app_repo> (--first-release | --update) [--subscription]
            [--categories "Photo & Video,Graphics & Design"]
 Reads <repo>/metadata/app-info/<loc>.json and metadata/version/<ver>/<loc>.json.
 Checks limits, keyword rules (separators, dups, filler, overlap/plurals with
@@ -12,20 +12,24 @@ checked in the en-* locales only; other storefronts show localized category
 names, which this script does not know.
 Exit 1 on any violation.
 """
-import json,glob,os,re,sys
-argv=sys.argv[1:]
-CATS=''
-if '--categories' in argv:
-    i=argv.index('--categories')
-    if i+1>=len(argv): sys.exit('--categories needs a comma-separated list')
-    CATS=argv[i+1]; del argv[i:i+2]
-args=[a for a in argv if not a.startswith('--')]
-if not args: sys.exit(__doc__)
-repo=os.path.abspath(args[0]); app=os.path.basename(repo)
+import argparse,json,glob,os,re,sys
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("app_repo")
+release = parser.add_mutually_exclusive_group(required=True)
+release.add_argument("--first-release", action="store_true")
+release.add_argument("--update", action="store_true")
+parser.add_argument("--categories", default="")
+parser.add_argument("--subscription", action="store_true")
+args = parser.parse_args()
+CATS = args.categories
+repo=os.path.abspath(args.app_repo); app=os.path.basename(repo)
 vers=sorted(glob.glob(repo+'/metadata/version/*/'))
 if len(vers)!=1: sys.exit(f'expected exactly one metadata/version/<ver>/ folder, found {vers}')
 locs=sorted(os.path.basename(f)[:-5] for f in glob.glob(repo+'/metadata/app-info/*.json'))
-APPS={app:{'repo':repo,'version':os.path.basename(vers[0].rstrip('/')),'loc':locs,'kind':'sub' if '--subscription' in sys.argv else 'iap','privacy':None}}
+if not locs:
+    sys.exit('no locales found in metadata/app-info/')
+APPS={app:{'repo':repo,'version':os.path.basename(vers[0].rstrip('/')),'loc':locs,'kind':'sub' if args.subscription else 'iap','privacy':None}}
 FILL={'app','apps','free','gratis','gratuit','kostenlos','gratuito','ücretsiz','бесплатно','免费','無料','무료','مجاني','ฟรี','miễn phí','mới','अप','ऐप','앱','アプリ','应用','приложение','uygulama','aplikasi'}
 CJK=re.compile(r'[぀-ヿ㐀-鿿가-힯฀-๿]')
 def toks(s): return [t for t in re.split(r'[\s:：,，、&・\-–—.!?|/()]+',s.lower()) if t]
@@ -46,7 +50,21 @@ for app,c in APPS.items():
             a=json.load(open(f'{m}/app-info/{loc}.json')); b=json.load(open(f'{vd}/{loc}.json'))
         except Exception as e: v(f'{app} {loc} json {e}'); continue
         tot+=1; t=f'{app}/{loc}'
+        invalid = [key for obj, keys in (
+            (a, ('name', 'subtitle', 'privacyPolicyUrl')),
+            (b, ('keywords', 'promotionalText', 'description', 'supportUrl')))
+            for key in keys if not isinstance(obj, dict) or not isinstance(obj.get(key), str)]
+        if invalid:
+            v(f'{t} missing or invalid fields: {", ".join(invalid)}')
+            continue
         lim=[(a['name'],30,'name'),(a['subtitle'],30,'subtitle'),(b['keywords'],100,'keywords'),(b['promotionalText'],170,'promo'),(b['description'],4000,'description')]
+        if args.first_release and 'whatsNew' in b:
+            v(f'{t} whatsNew forbidden on first release')
+        if args.update:
+            if isinstance(b.get('whatsNew'), str):
+                lim.append((b['whatsNew'], 4000, 'whatsNew'))
+            else:
+                v(f'{t} whatsNew required for updates')
         for s,l,n in lim:
             if len(s)>l: v(f'{t} {n} {len(s)}>{l}')
             if not s.strip(): v(f'{t} {n} empty')
@@ -62,6 +80,7 @@ for app,c in APPS.items():
         rep_=sorted(w for w in set(toks(a['subtitle']))&set(toks(a['name'])) if len(w)>2 or CJK.search(w))
         if rep_: print(f'WARN {t} subtitle repeats name word(s) {",".join(rep_)}')
         for k in ks:
+            if len(k.strip()) <= 2: v(f'{t} keyword "{k}" must exceed two characters')
             kl=k.lower()
             if kl in FILL: v(f'{t} filler {k}')
             for w in toks(kl):
@@ -78,7 +97,6 @@ for app,c in APPS.items():
                 if bw in s.lower(): v(f'{t} {n} mentions {bw}')
         if 'stdeula' not in b['description'] or a['privacyPolicyUrl'] not in b['description']: v(f'{t} missing legal links')
         if c['kind']=='sub' and not RENEW.search(b['description']): v(f'{t} no renewal terms (24-hour cancellation sentence)')
-        if 'whatsNew' in b: v(f'{t} whatsNew present')
         print(f"{t:28} name{len(a['name']):3} sub{len(a['subtitle']):3} kw{len(kw):4} promo{len(b['promotionalText']):4} desc{len(b['description']):5}")
 print(f'\nSUMMARY: {tot} locales checked, {bad} violations')
 sys.exit(1 if bad else 0)
