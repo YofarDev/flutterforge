@@ -1,10 +1,35 @@
 # Plan: tooling wave 2 (after the review follow-ups)
 
-Status: 2026-12-13, revision 3, not started. **Prerequisites have landed.**
+Status: 2026-12-13, revision 3. **Steps 0–11 are implemented on branch
+`tooling-wave-2`** (on top of `review-followups`); nothing is merged into
+`main`. Every step was verified in a generated app; steps 6, 8 and 9 had an
+independent review whose findings were fixed before merging. The benchmark
+measurement (step 11, "Measure") has not been run yet: it is a set of paid
+agent sessions and waits for the owner's go-ahead.
+
+| Step | Commit (merge into `tooling-wave-2`) |
+| --- | --- |
+| 0 Benchmark tasks 06, 07 | `60747c4` |
+| 1 `fout.sh`, `fcodegen` | `e2e30b8` |
+| 2 `farb diff`, `internal/git_changes.py` | `4755b7e`, fix `1c1bd6b` |
+| 3 `fstr --update`, `internal/icu.py`, `internal/arb.py` | `037c947` |
+| 4 `fl10n` paths and `--changed` | `33e3dac` |
+| 5 Inter, `testLayout`, `flayout` | `00cc882`, fix `a770b85` |
+| 6 `fstr --rename`, `fdart.dart l10n-refs` | `c6ca0b3` (review findings included) |
+| 7 `fmap --api` | `3856f60` |
+| 8 `fgen --check` | `5ac7e31`, review findings `3a22b18`, lint fix `94a5b7f` |
+| 9 `fgen --batch` | `146da5c` (review findings included) |
+| 10 `fdead` on two graphs | `7aa20d1` |
+| 11 Docs | `756bc36` |
+
+`verify_template.sh --full` is green at `756bc36` (300 tests, 1 skipped).
+
+Before/after benchmark table: to be filled after the paid runs.
+
+Original status (before implementation): prerequisites had landed.
 `docs/plans/review-followups.md` phases 1–8 (all but 8.1, the benchmark
 comparison) are committed on branch `review-followups`, and `--full` is green
-at `ee0644f` (204 tests). Nothing is merged into `main` yet: start wave 2 on
-top of that branch, or from `main` once it is merged.
+at `ee0644f` (204 tests).
 
 This plan builds on what those phases added:
 - the benchmark runner (`tools/agent_bench/run.py`);
