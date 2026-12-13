@@ -20,6 +20,19 @@ void registerShelfFeature(
   );
 }
 
+/// A second register function, named without `register`: it is reached through
+/// [ShelfRegistration], called from setupServiceLocator. Mentions
+/// [Routes.nope], which this file does not import: a doc comment is not a use.
+void setupShelfFeature(GetIt getIt) {
+  getIt.registerLazySingleton<ShelfCache>(ShelfCache.new);
+}
+
+class ShelfCache {}
+
+extension ShelfRegistration on GetIt {
+  void registerShelfExtras() => setupShelfFeature(this);
+}
+
 List<RouteBase> shelfRoutes(GetIt getIt) => <RouteBase>[
   GoRoute(
     path: '/library/shelves',

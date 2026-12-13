@@ -706,7 +706,8 @@ class _FcFacts {
   String? moduleFile;
   String? registerName;
   String? routesName;
-  String? registerKey;
+  final List<String> registerNames = <String>[];
+  final List<String> registerKeys = <String>[];
   String? routesKey;
   bool reexported = false;
   final List<Map<String, Object?>> registerCalls = <Map<String, Object?>>[];
@@ -734,6 +735,19 @@ class _FcCall {
 }
 
 String _fcKey(Element element) => '${element.library?.uri}#${element.name}';
+
+/// A call-graph key for a function or method: top-level functions as
+/// `uri#name`, methods (static, instance, extension) as `uri#Owner.name`.
+String? _fcExecKey(Element? element) {
+  if (element is TopLevelFunctionElement) {
+    return _fcKey(element);
+  }
+  if (element is MethodElement) {
+    final Element base = element.baseElement;
+    return '${base.library?.uri}#${base.enclosingElement?.name ?? '<extension>'}.${base.name}';
+  }
+  return null;
+}
 
 Future<int> _featureCheck(List<String> args) async {
   final List<String> features = args.where((String a) => !a.startsWith('--')).toList();
@@ -784,6 +798,8 @@ Future<int> _featureCheck(List<String> args) async {
       ..sort();
 
     // Pass 1: each module's register and routes functions.
+    InterfaceType? routeBaseType;
+    bool routeBaseLooked = false;
     for (final _FcFacts facts in state.byFeature.values) {
       final String module = p.join(featuresDir, facts.feature, '${facts.feature}_module.dart');
       facts.moduleRel = _fcRel(app, module);
@@ -803,21 +819,57 @@ Future<int> _featureCheck(List<String> args) async {
         for (final LibraryElement other in library.exportedLibraries)
           ...other.topLevelFunctions.where((TopLevelFunctionElement f) => !(f.name ?? '_').startsWith('_')),
       ];
-      final List<TopLevelFunctionElement> all = <TopLevelFunctionElement>[...own, ...exported];
+      final Set<String> seen = <String>{};
+      final List<TopLevelFunctionElement> all = <TopLevelFunctionElement>[
+        for (final TopLevelFunctionElement f in <TopLevelFunctionElement>[...own, ...exported])
+          if (seen.add(_fcKey(f))) f,
+      ];
+      if (!routeBaseLooked) {
+        routeBaseLooked = true;
+        final SomeLibraryElementResult found = await library.session.getLibraryByUri(
+          'package:go_router/go_router.dart',
+        );
+        if (found is LibraryElementResult) {
+          final Element? routeBase = found.element.exportNamespace.get2('RouteBase');
+          if (routeBase is ClassElement) routeBaseType = routeBase.thisType;
+        }
+      }
+      // A routes function returns something assignable to RouteBase or to
+      // Iterable<RouteBase> (a GoRoute, a StatefulShellRoute, a List<ShellRoute>).
       bool isRoutes(TopLevelFunctionElement f) {
-        final String type = f.returnType.getDisplayString();
-        return type.contains('RouteBase') || type.contains('GoRoute');
+        final DartType type = f.returnType;
+        final InterfaceType? routeBase = routeBaseType;
+        if (routeBase == null) {
+          final String text = type.getDisplayString();
+          return text.contains('RouteBase') || text.contains('GoRoute');
+        }
+        if (type is! InterfaceType) {
+          return false;
+        }
+        return library.typeSystem.isAssignableTo(type, routeBase) ||
+            library.typeSystem.isAssignableTo(type, library.typeProvider.iterableType(routeBase));
+      }
+
+      // A register function takes the service locator first.
+      bool isRegister(TopLevelFunctionElement f) {
+        if (f.formalParameters.isEmpty) {
+          return false;
+        }
+        final DartType first = f.formalParameters.first.type;
+        return first is InterfaceType && first.element.name == 'GetIt';
       }
 
       final String camel = _fcCamel(facts.feature);
       final String pascal = _fcPascal(facts.feature);
       final List<TopLevelFunctionElement> routeFns = all.where(isRoutes).toList();
       final List<TopLevelFunctionElement> registerFns = all
-          .where((TopLevelFunctionElement f) => !isRoutes(f) && (f.name ?? '').startsWith('register'))
+          .where((TopLevelFunctionElement f) => !isRoutes(f) && isRegister(f))
           .toList();
       TopLevelFunctionElement? pick(List<TopLevelFunctionElement> fns, String preferred) {
         for (final TopLevelFunctionElement f in fns) {
-          if (f.name == preferred) return f;
+          if (f.name == preferred) {
+            return f;
+          }
         }
         return fns.isEmpty ? null : fns.first;
       }
@@ -831,20 +883,32 @@ Future<int> _featureCheck(List<String> args) async {
       }
       if (register != null) {
         facts.registerName = register.name;
-        facts.registerKey = _fcKey(register);
-        if (!own.contains(register)) facts.reexported = true;
+        // The preferred function first, then the others in declaration order.
+        for (final TopLevelFunctionElement f in <TopLevelFunctionElement>[
+          register,
+          ...registerFns.where((TopLevelFunctionElement f) => f != register),
+        ]) {
+          facts.registerNames.add(f.name ?? '');
+          facts.registerKeys.add(_fcKey(f));
+          if (!own.contains(f)) facts.reexported = true;
+        }
       }
     }
 
     // Pass 2: every file under lib/.
-    final Map<String, _FcFacts> byRegisterKey = <String, _FcFacts>{
-      for (final _FcFacts f in state.byFeature.values)
-        if (f.registerKey != null) f.registerKey!: f,
-    };
-    final Map<String, _FcFacts> byRoutesKey = <String, _FcFacts>{
-      for (final _FcFacts f in state.byFeature.values)
-        if (f.routesKey != null) f.routesKey!: f,
-    };
+    // A function can belong to several features (a module that re-exports
+    // another feature's module): every one of them is credited.
+    final Map<String, List<_FcFacts>> byRegisterKey = <String, List<_FcFacts>>{};
+    final Map<String, List<_FcFacts>> byRoutesKey = <String, List<_FcFacts>>{};
+    for (final _FcFacts f in state.byFeature.values) {
+      for (final String key in f.registerKeys) {
+        byRegisterKey.putIfAbsent(key, () => <_FcFacts>[]).add(f);
+      }
+      final String? routesKey = f.routesKey;
+      if (routesKey != null) {
+        byRoutesKey.putIfAbsent(routesKey, () => <_FcFacts>[]).add(f);
+      }
+    }
     bool analyzed = true;
     for (final String file in files) {
       final SomeResolvedUnitResult result = await collection
@@ -940,6 +1004,7 @@ Map<String, Object?> _fcFeatureJson(
       'file': f.moduleRel,
       'exists': f.moduleExists,
       'registerFunction': f.registerName,
+      'registerFunctions': f.registerNames,
       'routesFunction': f.routesName,
       'reexported': f.reexported,
     },
@@ -952,6 +1017,7 @@ Map<String, Object?> _fcFeatureJson(
       'generated': l10nGenerated,
       'templateFound': arb.templateFound,
       'locales': arb.locales,
+      'fallbacks': arb.fallbacks,
       'keys': keys,
     },
     'parts': f.parts,
@@ -962,11 +1028,17 @@ Map<String, Object?> _fcFeatureJson(
 
 /// The ARB files of the app: the keys of the template and of every locale.
 class _FcArb {
-  _FcArb(this.templateFound, this.templateKeys, this.byLocale);
+  _FcArb(this.templateFound, this.templateKeys, this.byLocale, this.fallbacks);
 
   final bool templateFound;
   final Set<String> templateKeys;
   final Map<String, Set<String>> byLocale;
+
+  /// For each locale with a country or script part (`fr_CA`, `zh_Hant_TW`), the
+  /// locales of the app it falls back to, most specific first (`zh_Hant`, `zh`).
+  /// gen-l10n resolves a regional message through them, so an override-only
+  /// regional file is complete. An empty list: only the template is behind it.
+  final Map<String, List<String>> fallbacks;
 
   List<String> get locales => byLocale.keys.toList()..sort();
 
@@ -982,21 +1054,51 @@ class _FcArb {
           .where((File f) => f.path.endsWith('.arb'))
           .toList()
         ..sort((File a, File b) => a.path.compareTo(b.path));
+      final Map<File, Set<String>> keysOf = <File, Set<String>>{};
+      final Map<File, String?> declaredOf = <File, String?>{};
       for (final File file in arbs) {
         Set<String> keys = <String>{};
-        String locale = p.basenameWithoutExtension(file.path);
-        final int underscore = locale.lastIndexOf('_');
-        if (underscore >= 0) locale = locale.substring(underscore + 1);
+        String? declared;
         try {
           final Object? json = jsonDecode(file.readAsStringSync());
           if (json is Map<String, Object?>) {
             keys = json.keys.where((String k) => !k.startsWith('@')).toSet();
-            final Object? declared = json['@@locale'];
-            if (declared is String && declared.isNotEmpty) locale = declared;
+            final Object? locale = json['@@locale'];
+            if (locale is String && locale.isNotEmpty) declared = locale;
           }
         } on FormatException {
           // An unreadable ARB file is farb's concern, not this check's.
         }
+        keysOf[file] = keys;
+        declaredOf[file] = declared;
+      }
+      // The template's file name minus its locale (`app_localizations_en` ->
+      // `app_localizations_`): what is left of another file's name is its locale.
+      final String templateStem = p.basenameWithoutExtension(templateName);
+      String? templateLocale;
+      for (final File file in arbs) {
+        if (p.basename(file.path) == templateName) {
+          templateLocale = declaredOf[file];
+        }
+      }
+      String prefix = '';
+      if (templateLocale != null && templateStem.endsWith('_$templateLocale')) {
+        prefix = templateStem.substring(0, templateStem.length - templateLocale.length);
+      } else if (templateStem.contains('_')) {
+        prefix = templateStem.substring(0, templateStem.lastIndexOf('_') + 1);
+      }
+      for (final File file in arbs) {
+        final String stem = p.basenameWithoutExtension(file.path);
+        String locale = declaredOf[file] ?? '';
+        if (locale.isEmpty) {
+          if (stem.startsWith(prefix) && stem.length > prefix.length) {
+            locale = stem.substring(prefix.length);
+          } else {
+            final int underscore = stem.lastIndexOf('_');
+            locale = underscore >= 0 ? stem.substring(underscore + 1) : stem;
+          }
+        }
+        final Set<String> keys = keysOf[file]!;
         byLocale[locale] = keys;
         if (p.basename(file.path) == templateName) {
           template = keys;
@@ -1004,7 +1106,22 @@ class _FcArb {
         }
       }
     }
-    return _FcArb(found, template, byLocale);
+    final Map<String, List<String>> fallbacks = <String, List<String>>{};
+    for (final String locale in byLocale.keys) {
+      final List<String> parts = locale.split(RegExp('[_-]'));
+      if (parts.length < 2) continue;
+      final List<String> chain = <String>[];
+      for (int length = parts.length - 1; length >= 1; length--) {
+        final String base = parts.sublist(0, length).join('_');
+        for (final String candidate in byLocale.keys) {
+          if (candidate != locale && candidate.replaceAll('-', '_') == base) {
+            chain.add(candidate);
+          }
+        }
+      }
+      fallbacks[locale] = chain;
+    }
+    return _FcArb(found, template, byLocale, fallbacks);
   }
 }
 
@@ -1071,8 +1188,8 @@ class _FcVisitor extends RecursiveAstVisitor<void> {
   final String rel;
   final _FcState state;
   final _FcFacts? owner;
-  final Map<String, _FcFacts> byRegisterKey;
-  final Map<String, _FcFacts> byRoutesKey;
+  final Map<String, List<_FcFacts>> byRegisterKey;
+  final Map<String, List<_FcFacts>> byRoutesKey;
   final _TargetMatcher matcher;
   final _FcArb arb;
   final bool isModuleFile;
@@ -1081,15 +1198,22 @@ class _FcVisitor extends RecursiveAstVisitor<void> {
 
   int _line(int offset) => unit.lineInfo.getLocation(offset).lineNumber;
 
-  /// The top-level function that contains [node], as a call-graph key.
+  /// The top-level function or method that contains [node], as a call-graph key.
   String? _callerKey(AstNode node) {
     for (AstNode? n = node; n != null; n = n.parent) {
       if (n is FunctionDeclaration && n.parent is CompilationUnit) {
         return '${unit.libraryElement.uri}#${n.name.lexeme}';
       }
+      if (n is MethodDeclaration) {
+        return _fcExecKey(n.declaredFragment?.element);
+      }
     }
     return null;
   }
+
+  /// Doc comments are text: `[Routes.settings]` there is not a use.
+  @override
+  void visitComment(Comment node) {}
 
   @override
   void visitFunctionDeclaration(FunctionDeclaration node) {
@@ -1101,47 +1225,65 @@ class _FcVisitor extends RecursiveAstVisitor<void> {
     super.visitFunctionDeclaration(node);
   }
 
-  @override
-  void visitMethodInvocation(MethodInvocation node) {
-    final Element? element = node.methodName.element;
-    if (element is TopLevelFunctionElement) {
-      final String key = _fcKey(element);
-      final String? caller = _callerKey(node);
-      if (caller != null) {
-        state.callEdges.putIfAbsent(caller, () => <String>{}).add(key);
+  bool _inRoutesArgument(AstNode node) {
+    for (AstNode? n = node.parent; n != null; n = n.parent) {
+      if (n is NamedArgument && n.name.lexeme == 'routes') {
+        return true;
       }
-      final _FcFacts? register = byRegisterKey[key];
-      if (register != null && !(register == owner && isModuleFile)) {
+    }
+    return false;
+  }
+
+  /// A call, or a tear-off that is later called, of [key] from [node].
+  void _recordUse(
+    String key,
+    AstNode node, {
+    required bool tearOff,
+  }) {
+    final String? caller = _callerKey(node);
+    if (caller != null) {
+      state.callEdges.putIfAbsent(caller, () => <String>{}).add(key);
+    }
+    if (caller == key) return;
+    final List<_FcFacts>? registers = byRegisterKey[key];
+    if (registers != null) {
+      for (final _FcFacts register in registers) {
         final Map<String, Object?> entry = <String, Object?>{
+          'function': key.split('#').last,
           'file': rel,
           'line': _line(node.offset),
           'caller': caller?.split('#').last,
           'fromSetup': false,
+          if (tearOff) 'tearOff': true,
         };
         register.registerCalls.add(entry);
         state.registerCalls.add(_FcCall(register, entry, caller));
       }
-      final _FcFacts? routes = byRoutesKey[key];
-      if (routes != null && !(routes == owner && isModuleFile)) {
-        final AstNode? parent = node.parent;
-        // A call whose result is dropped does not put the routes anywhere.
-        final bool used = parent != null && parent is! ExpressionStatement;
-        bool inRoutesArgument = false;
-        for (AstNode? n = node.parent; n != null; n = n.parent) {
-          if (n is NamedArgument && n.name.lexeme == 'routes') {
-            inRoutesArgument = true;
-            break;
-          }
-        }
+    }
+    final List<_FcFacts>? routesFeatures = byRoutesKey[key];
+    if (routesFeatures != null) {
+      final AstNode? parent = node.parent;
+      // A call whose result is dropped does not put the routes anywhere.
+      final bool used = tearOff || (parent != null && parent is! ExpressionStatement);
+      for (final _FcFacts routes in routesFeatures) {
+        // The feature's own files do not place its routes anywhere.
+        if (routes == owner) continue;
         routes.routesUses.add(<String, Object?>{
           'file': rel,
           'line': _line(node.offset),
           'spread': parent is SpreadElement,
           'used': used,
-          'inRoutesArgument': inRoutesArgument,
+          'inRoutesArgument': _inRoutesArgument(node),
+          if (tearOff) 'tearOff': true,
         });
       }
     }
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final String? key = _fcExecKey(node.methodName.element);
+    if (key != null) _recordUse(key, node, tearOff: false);
     super.visitMethodInvocation(node);
   }
 
@@ -1159,7 +1301,9 @@ class _FcVisitor extends RecursiveAstVisitor<void> {
   }
 
   String? _stringValue(Expression expression) {
-    if (expression is StringLiteral) return expression.stringValue;
+    if (expression is StringLiteral) {
+      return expression.stringValue;
+    }
     final Element? element = expression is PrefixedIdentifier
         ? expression.identifier.element
         : expression is SimpleIdentifier
@@ -1168,7 +1312,9 @@ class _FcVisitor extends RecursiveAstVisitor<void> {
     if (element is GetterElement) {
       return element.variable.computeConstantValue()?.toStringValue();
     }
-    if (element is VariableElement) return element.computeConstantValue()?.toStringValue();
+    if (element is VariableElement) {
+      return element.computeConstantValue()?.toStringValue();
+    }
     return null;
   }
 
@@ -1189,6 +1335,7 @@ class _FcVisitor extends RecursiveAstVisitor<void> {
           'name': node.identifier.name,
           'file': rel,
           'line': _line(node.offset),
+          'prefixResolved': prefix != null,
           'exists': member != null,
           'value': value,
         });
@@ -1199,6 +1346,19 @@ class _FcVisitor extends RecursiveAstVisitor<void> {
 
   @override
   void visitSimpleIdentifier(SimpleIdentifier node) {
+    // A register or routes function referenced without being invoked here (in a
+    // list that is iterated, as a callback): a tear-off, a use from this function.
+    final Element? referenced = node.element;
+    if (referenced is TopLevelFunctionElement && !node.inDeclarationContext()) {
+      final AstNode? parent = node.parent;
+      final bool invoked = parent is MethodInvocation && parent.methodName == node;
+      final String key = _fcKey(referenced);
+      if (!invoked &&
+          (byRegisterKey.containsKey(key) || byRoutesKey.containsKey(key)) &&
+          node.thisOrAncestorOfType<Directive>() == null) {
+        _recordUse(key, node, tearOff: true);
+      }
+    }
     if (_inFeatureSource && !node.inDeclarationContext() && !_fcNonKeys.contains(node.name)) {
       final Element? element = node.element;
       if (element != null) {
@@ -1250,7 +1410,9 @@ class _FcVisitor extends RecursiveAstVisitor<void> {
     } else if (parent is MethodInvocation && parent.methodName == node) {
       type = parent.realTarget?.staticType;
     }
-    if (type is! InterfaceType) return false;
+    if (type is! InterfaceType) {
+      return false;
+    }
     return matcher.isTargetOrSubtype(type.element);
   }
 }

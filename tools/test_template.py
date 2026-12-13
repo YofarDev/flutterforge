@@ -1005,6 +1005,100 @@ exit 0
             self.assertEqual(result.returncode, 0, msg=fmt(result))
             self.assertIn("! DI smoke test: no check mentions alpha", result.stdout)
 
+    def test_every_register_function_is_checked(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha"])
+            facts = self.facts("alpha")
+            facts["module"]["registerFunctions"] = ["registerAlphaFeature", "setupAlphaCache"]
+            facts["registerCalls"] = [{"function": "registerAlphaFeature",
+                                       "file": "lib/core/di/service_locator.dart", "line": 20,
+                                       "caller": "setupServiceLocator", "fromSetup": True}]
+            result, _ = self.run_check(app, parent, [facts], ["alpha", "--check"])
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("✓ Module: registerAlphaFeature, setupAlphaCache, alphaRoutes", result.stdout)
+            self.assertIn("✓ DI: registerAlphaFeature called from lib/core/di/service_locator.dart",
+                          result.stdout)
+            self.assertIn("✗ DI: setupAlphaCache is never called under lib/", result.stdout)
+            self.assertIn("Next: call setupAlphaCache(getIt);", result.stdout)
+            # Called, but from elsewhere: only a warning, named per function.
+            facts["registerCalls"].append({"function": "setupAlphaCache", "file": "lib/x.dart", "line": 3,
+                                           "caller": "Ext.go", "fromSetup": False})
+            result, _ = self.run_check(app, parent, [facts], ["alpha", "--check"])
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("! DI: setupAlphaCache called from lib/x.dart:3 in Ext.go, not from "
+                          "setupServiceLocator", result.stdout)
+
+    def test_router_row_needs_the_routes_to_reach_a_route_list(self) -> None:
+        def use(**fields):
+            base = {"file": "lib/core/router/app_router.dart", "line": 9, "spread": False,
+                    "used": True, "inRoutesArgument": False}
+            base.update(fields)
+            return base
+
+        cases = (
+            ([use()], 0, "! Router: alphaRoutes is used but never spread into a route list "
+                         "(lib/core/router/app_router.dart:9)"),
+            ([use(inRoutesArgument=True)], 0, "✓ Router: alphaRoutes used in lib/core/router/app_router.dart"),
+            ([use(tearOff=True)], 0, "✓ Router: alphaRoutes used in lib/core/router/app_router.dart"),
+            ([use(), use(spread=True, file="lib/b.dart")], 0, "✓ Router: alphaRoutes spread in lib/b.dart"),
+            ([use(used=False)], 1, "✗ Router: alphaRoutes is never spread into a route list under lib/"),
+        )
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha"])
+            for uses, code, row in cases:
+                with self.subTest(row=row):
+                    facts = self.facts("alpha", routesUses=uses)
+                    result, _ = self.run_check(app, parent, [facts], ["alpha", "--check"])
+                    self.assertEqual(result.returncode, code, msg=fmt(result))
+                    self.assertIn(row, result.stdout)
+
+    def test_routes_class_not_imported_is_not_a_missing_constant(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha"])
+            facts = self.facts("alpha", routeConstants=[
+                {"name": "settings", "file": "lib/features/alpha/alpha_module.dart", "line": 4,
+                 "prefixResolved": False, "exists": False, "value": None}])
+            result, _ = self.run_check(app, parent, [facts], ["alpha", "--check"])
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("✗ Router: Routes is not imported in lib/features/alpha/alpha_module.dart",
+                          result.stdout)
+            self.assertIn("Next: import the Routes class (lib/core/router/route_constants.dart)", result.stdout)
+            self.assertNotIn("does not exist", result.stdout)
+
+    def test_regional_locale_falls_back_to_its_base_language(self) -> None:
+        def facts_for(missing_in, fallbacks):
+            facts = self.facts("alpha")
+            facts["l10n"]["locales"] = ["en", "fr", "fr_CA"]
+            facts["l10n"]["fallbacks"] = fallbacks
+            facts["l10n"]["keys"][0]["missingIn"] = missing_in
+            return facts
+
+        cases = (
+            # An override-only fr_CA: fr has the key.
+            (["fr_CA"], {"fr_CA": ["fr"]}, None),
+            # No fr file: the template covers it.
+            (["fr_CA"], {"fr_CA": []}, None),
+            # Neither fr_CA nor fr has it.
+            (["fr", "fr_CA"], {"fr_CA": ["fr"]}, "! Localization: 1 missing in fr, 1 missing in fr_CA"),
+            (["fr"], {"fr_CA": ["fr"]}, "! Localization: 1 missing in fr (./scripts/farb.sh diff)"),
+        )
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha"])
+            for missing_in, fallbacks, row in cases:
+                with self.subTest(missing_in=missing_in, fallbacks=fallbacks):
+                    result, _ = self.run_check(app, parent, [facts_for(missing_in, fallbacks)],
+                                               ["alpha", "--check"])
+                    self.assertEqual(result.returncode, 0, msg=fmt(result))
+                    if row is None:
+                        self.assertNotIn("missing in", result.stdout)
+                        self.assertIn("✓ Localization: 1 key used", result.stdout)
+                    else:
+                        self.assertIn(row, result.stdout)
+
     def test_all_features_aggregate_in_one_analysis(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
             parent = Path(raw).resolve()
@@ -5878,46 +5972,113 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
         ]
         originals = {path: path.read_bytes() for path in [*wired, *l10n_dir.glob("*.arb")]}
         shelf = self.app / "lib" / "features" / "shelf"
+        atrium = self.app / "lib" / "features" / "atrium"
+        regional = l10n_dir / "app_localizations_fr_CA.arb"
         package = re.search(r"^name:\s*(\w+)", (self.app / "pubspec.yaml").read_text(), re.M).group(1)
         try:
             shutil.copytree(fixture / "lib" / "features" / "shelf", shelf)
+            shutil.copytree(fixture / "lib" / "features" / "atrium", atrium)
             added = run_command(
                 ["bash", "scripts/fstr.sh", "shelfTitle", "Etagere", "Shelf",
                  "shelfCount", "{count} etageres", "{count} shelves"],
                 cwd=self.app, timeout=SLOW_TIMEOUT,
             )
             self.assertEqual(added.returncode, 0, msg=fmt(added))
+            # A regional file that only overrides one key: gen-l10n falls back to fr.
+            regional.write_text('{\n  "@@locale": "fr_CA",\n  "shelfTitle": "Etagere CA"\n}\n')
             locator, router, smoke = wired
             locator.write_text(
                 locator.read_text()
                 .replace("import 'package:get_it/get_it.dart';",
-                         "import 'package:get_it/get_it.dart';\n\nimport '../../features/shelf/shelf_module.dart';", 1)
+                         "import 'package:get_it/get_it.dart';\n\nimport '../../features/atrium/atrium_module.dart';\n"
+                         "import '../../features/shelf/shelf_module.dart';", 1)
                 .replace("  // fgen:register-features",
                          "  registerShelfFeature(\n    getIt,\n    verbose: true,\n"
-                         "    timeout: const Duration(seconds: 1),\n  );\n  // fgen:register-features", 1)
+                         "    timeout: const Duration(seconds: 1),\n  );\n"
+                         "  // A second register function, reached through an extension method.\n"
+                         "  getIt.registerShelfExtras();\n"
+                         "  // A register function that is only referenced, in a list that is iterated.\n"
+                         "  for (final void Function(GetIt) register in <void Function(GetIt)>[\n"
+                         "    registerAtriumFeature,\n  ]) {\n    register(getIt);\n  }\n"
+                         "  // fgen:register-features", 1)
             )
             router.write_text(
                 router.read_text()
                 .replace("import 'package:go_router/go_router.dart';",
-                         "import 'package:go_router/go_router.dart';\n\nimport '../../features/shelf/shelf_module.dart';", 1)
-                .replace("          // fgen:routes", "          ...shelfRoutes(getIt),\n          // fgen:routes", 1)
+                         "import 'package:get_it/get_it.dart';\nimport 'package:go_router/go_router.dart';\n\nimport '../../features/atrium/atrium_module.dart';\n"
+                         "import '../../features/shelf/shelf_module.dart';", 1)
+                .replace("          // fgen:routes",
+                         "          ...shelfRoutes(getIt),\n"
+                         "          // atriumRoutes returns one StatefulShellRoute and is only referenced.\n"
+                         "          for (final RouteBase Function(GetIt) build in <RouteBase Function(GetIt)>[\n"
+                         "            atriumRoutes,\n          ])\n            build(getIt),\n"
+                         "          // fgen:routes", 1)
             )
             smoke.write_text(
                 smoke.read_text()
                 .replace("import 'package:flutter_test/flutter_test.dart';",
                          "import 'package:flutter_test/flutter_test.dart';\n"
-                         f"import 'package:{package}/features/shelf/data/shelf_store.dart';", 1)
+                         f"import 'package:{package}/features/shelf/data/shelf_store.dart';\n"
+                         f"import 'package:{package}/features/shelf/shelf_module.dart';\n"
+                         f"import 'package:{package}/features/atrium/atrium_module.dart';", 1)
                 .replace("    // fgen:resolve",
-                         "    expect(getIt<IShelfStore>(), isA<ShelfStore>());\n    // fgen:resolve", 1)
+                         "    expect(getIt<IShelfStore>(), isA<ShelfStore>());\n"
+                         "    expect(getIt<ShelfCache>(), isA<ShelfCache>());\n"
+                         "    expect(getIt<AtriumPlaza>(), isA<AtriumPlaza>());\n    // fgen:resolve", 1)
             )
             analyzed = run_command(["dart", "analyze", "lib", "test/core"], cwd=self.app, timeout=SLOW_TIMEOUT)
             self.assertEqual(analyzed.returncode, 0, msg="the fixture must compile" + fmt(analyzed))
             result = check("shelf")
             assert_clean(result)
-            self.assertIn("registerShelfFeature, shelfRoutes", result.stdout)
+            # Every register function is found and checked, whatever its name; the
+            # override-only fr_CA file and the `[Routes.nope]` doc comments are fine.
+            self.assertIn("registerShelfFeature, setupShelfFeature, shelfRoutes", result.stdout)
+            self.assertEqual(len(rows(result, "DI: ")), 2, msg=fmt(result))
             self.assertIn("route /library/shelves", result.stdout)
             self.assertIn("2 keys used, all in the template ARB", result.stdout)
             self.assertIn("(default)", result.stdout.splitlines()[0])
+            # A routes function returning a StatefulShellRoute, registered and
+            # routed through tear-offs.
+            tear_offs = check("atrium")
+            assert_clean(tear_offs)
+            self.assertIn("registerAtriumFeature, atriumRoutes", tear_offs.stdout)
+            self.assertIn("route /atrium", tear_offs.stdout)
+            self.assertIn("✓ DI: registerAtriumFeature called from", tear_offs.stdout)
+            # The extension method that reaches the second register function is
+            # never called: only a warning (it is invoked, from nowhere that runs).
+            with edited("lib/core/di/service_locator.dart",
+                        lambda text: text.replace("  getIt.registerShelfExtras();\n", "")):
+                orphaned = check("shelf")
+                self.assertEqual(orphaned.returncode, 0, msg=fmt(orphaned))
+                self.assertIn("! DI: setupShelfFeature called from", orphaned.stdout)
+                self.assertIn("not from setupServiceLocator", orphaned.stdout)
+            # The second register function is called by nothing: an error that names it.
+            with edited("lib/features/shelf/shelf_module.dart",
+                        lambda text: text.replace("setupShelfFeature(this);", "null;")):
+                broken = check("shelf")
+                self.assertEqual(broken.returncode, 1, msg=fmt(broken))
+                self.assertIn("✗ DI: setupShelfFeature is never called", broken.stdout)
+                self.assertIn("✓ DI: registerShelfFeature called from", broken.stdout)
+            # Used, but not put in a route list: a warning, not an error.
+            with edited("lib/core/router/app_router.dart",
+                        lambda text: text.replace("          ...shelfRoutes(getIt),\n", "")
+                        + "\nvoid peekShelf() {\n  final List<RouteBase> peeked = shelfRoutes(getIt);\n"
+                          "  peeked.isEmpty;\n}\n"):
+                warned = check("shelf")
+                self.assertEqual(warned.returncode, 0, msg=fmt(warned))
+                self.assertIn("! Router: shelfRoutes is used but never spread into a route list",
+                              warned.stdout)
+            # `Routes` used where the class is not imported.
+            with edited("lib/features/shelf/shelf_module.dart",
+                        lambda text: text + "\nString shelfHome() => Routes.home;\n"):
+                unimported = check("shelf")
+                self.assertEqual(unimported.returncode, 1, msg=fmt(unimported))
+                self.assertIn("✗ Router: Routes is not imported in lib/features/shelf/shelf_module.dart",
+                              unimported.stdout)
+                self.assertNotIn("does not exist", unimported.stdout)
+            # A regional file with no override of a key is still complete; without
+            # the base language file behind it the template covers it.
+            self.assertNotIn("missing in fr_CA", check("shelf").stdout)
             # Without a smoke-test mention the same feature is only a warning.
             with edited("test/core/di/service_locator_test.dart",
                         lambda text: "\n".join(
@@ -5929,6 +6090,8 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
             for path, content in originals.items():
                 path.write_bytes(content)
             shutil.rmtree(shelf, ignore_errors=True)
+            shutil.rmtree(atrium, ignore_errors=True)
+            regional.unlink(missing_ok=True)
             run_command(["flutter", "gen-l10n"], cwd=self.app, timeout=SLOW_TIMEOUT)
 
         # Errors: each one fails the check (exit 1), names the problem and
