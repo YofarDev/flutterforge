@@ -148,6 +148,14 @@ this boundary. Full example and its tests: reference.md → Repository Pattern.
 
 ## Adding or changing a feature
 
+How much structure a screen gets:
+- A screen that belongs to an existing flow joins that feature: a new route in
+  its module and its own screen file, no new feature.
+- A standalone page with no data (help, legal, about) gets a module with its
+  route, a localized screen and a test of its one useful action: no
+  repository, model or cubit.
+- A feature that reads or writes data gets the default scaffold below.
+
 1. New feature → `./scripts/fgen.sh` (lean by default; `--with-dto` only for a
    real transport schema, `--with-service` only for real shared rules — a
    forwarding service must grow logic or be deleted).
@@ -160,9 +168,14 @@ this boundary. Full example and its tests: reference.md → Repository Pattern.
 5. Split a file when it has more than one reason to change, not by line count.
    After moving or splitting files, `./scripts/fimp.sh` (preview, then
    `--apply`) repairs broken imports.
-6. Tests: repository mapping/failures, cubit transitions it owns, screen
-   states/actions, the feature flow test, DI smoke (flutter-testing skill).
-7. `./scripts/fverify.sh --fix`; keep `test/architecture_test.dart` green.
+6. Tests: the flow test `fgen` wrote; add others only where the
+   flutter-testing matrix says so (real mapping, rules, interactions).
+7. Before finishing: each abstraction has a responsibility you can name;
+   names use the product's vocabulary (no surviving `getData` or generic
+   names such as item or data); comments explain non-obvious decisions, not operations; each test
+   protects a behaviour that could regress; scaffold leftovers are deleted;
+   and a real path through the app reaches the new screen.
+8. `./scripts/fverify.sh --fix`; keep `test/architecture_test.dart` green.
 
 ## Changing existing code
 
@@ -176,8 +189,10 @@ features is a plan, not a side effect: hand it to flutter-audit.
 
 `test/architecture_test.dart` enforces imports and placement: layer direction,
 domain purity, feature boundaries and barrels, file locations, `app_state/`
-access, stored cubit fields, and where get_it is used. When it fails, read its
+access, stored cubit fields, where get_it is used, and that Cubits/Blocs are
+registered as factories (app-wide ones belong in `lib/app_state/`). When it fails, read its
 message: it names the rule, file and line (full list: reference.md →
 Executable Rules). It cannot see naming, cubit sizing, listener nesting,
-rebuild scope, lifetimes, or a cubit passed through an interface: those are
+rebuild scope, lifetimes of non-Bloc types, or a cubit passed through an
+interface: those are
 yours to check. Add a negative test with any new rule.

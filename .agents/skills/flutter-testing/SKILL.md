@@ -13,10 +13,15 @@ flutter-architecture sections you need: reference.md → Repository Pattern
 
 ## What to write
 
+A test is worth the regression it catches: before keeping one, name the
+realistic bug it would fail on. A new test should fail on the code it guards
+(break the code once to check).
+
 | Kind | Where | Write it when | Covers |
 | --- | --- | --- | --- |
 | Flow | `features/<f>/<f>_flow_test.dart` | Always (`fgen` writes it) | The module's real registrations and route over a scripted fake data source |
-| DI smoke | `core/di/service_locator_test.dart` | Every registration (`fgen` adds its line) | Each type resolves; cubit factories return fresh instances |
+| DI smoke | `core/di/service_locator_test.dart` | Every registration (`fgen` adds its lines) | Each type resolves; each route cubit resolves as a fresh instance (`expectFreshInstances<T>()`). The architecture test rejects singleton cubit registrations |
+| Navigation | the feature's flow test | Route state must survive go, pop and go again | A real router round trip, not a module-level pump |
 | Repository | `features/<f>/data/repositories/` | Real mapping or error classification | Mapped values; known errors, timeouts and malformed payloads becoming a typed `Failure` |
 | Data source | `features/<f>/data/datasources/` | It parses, builds queries or decodes | Against a fake HTTP client or in-memory store, never the network |
 | Domain service | `features/<f>/domain/services/` | It exists (a service with no rules should be deleted) | Every rule and its edges, with real models, no mocks |
@@ -54,7 +59,7 @@ with `./remove_counter.sh`; generated features follow the same patterns.)
 
 | Pattern | File |
 | --- | --- |
-| Single-feature flow: `GetIt.asNewInstance()`, module + routes, router disposed via `addTearDown` | `scripts/feature_templates/flow_test.dart.tpl` → every `fgen` feature's `<f>_flow_test.dart` |
+| Single-feature flow: `GetIt.asNewInstance()`, module + routes, router disposed via `addTearDown`; loading, error and retry in one scenario with a held retry response | `scripts/feature_templates/flow_test.dart.tpl` → every `fgen` feature's `<f>_flow_test.dart` |
 | Cross-feature flow through `setupServiceLocator(...Override)`, `Completer`-held responses, unmount with a request in flight | `test/features/home/home_flow_test.dart` |
 | Scripted data-source fake (shared fakes live in `test/support/`) | `test/support/fake_home_data_source.dart` |
 | Repository mapping and failures | `test/features/home/data/repositories/home_repository_test.dart`; timeout and malformed-DTO cases: flutter-architecture reference.md → Repository Pattern |
@@ -92,7 +97,9 @@ tested once in `test/core/l10n/failure_localization_test.dart`.
   leak fails some other file. `await getIt.reset()` in tearDown, restore
   `AppLogger`/`debugPrint` overrides, no static mutable state. A file that
   passes alone but fails in a full run leaks: fix it, or as a last resort add
-  a `// ftest:isolate` line.
+  a `// ftest:isolate` line. (A `main` that returns a Future is not shared:
+  ftest runs it in its own isolate. Prefer a synchronous `main` with
+  `setUpAll` for async setup.)
 - `Failure` has no user-facing message: assert its type in repository tests
   (`isA<FailureNetwork>()`), and the localized ARB text in screen/flow tests.
 - Drive widget states with a fake cubit's `pushState()` or `MockCubit` +

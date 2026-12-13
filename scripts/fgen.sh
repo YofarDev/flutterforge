@@ -23,15 +23,17 @@
 #     model (no JSON serialization), repository interface, placeholder data
 #     source (returning the domain model directly), repository implementation
 #     with typed results, cubit depending on the repository interface, state,
-#     a single screen widget, plus repository/cubit/screen tests. The data
+#     a single screen widget, and ONE test: the feature's flow test through
+#     its real wiring. No repository/cubit/screen tests: add them when real
+#     mapping, rules or interactions land (flutter-testing skill). The data
 #     source placeholder is NOT a real transport schema — introduce
 #     --with-dto when a real transport representation exists.
 #   - --with-dto additionally generates the transport DTO (with JSON
-#     serialization), the DTO→domain conversion, and DTO mapping tests.
+#     serialization), the DTO→domain conversion, and one DTO mapping test.
 #   - --with-service additionally generates a PLACEHOLDER domain service
-#     between the cubit and the repository, plus its tests. The placeholder
-#     must gain actual rules/coordination or be removed — a forwarding service
-#     is not mandatory architecture.
+#     between the cubit and the repository (no test until it has rules). The
+#     placeholder must gain actual rules/coordination or be removed — a
+#     forwarding service is not mandatory architecture.
 #   - All output paths are computed before writing. The script refuses to run
 #     if the feature's lib/ or test/ directory already exists (symlinks
 #     included) — it never partially overwrites an existing feature.
