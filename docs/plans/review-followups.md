@@ -1,6 +1,9 @@
 # Plan: follow-ups from the 2026-12-13 external review
 
-Status: 2026-12-13, revision 2. Phase 1 done (1.1, 1.2, 1.3; the 1.3 skill text waits for 5.1). Source: an external review of
+Status: 2026-12-13, revision 2. Phases 1–7, 8.2 and 8.3 done on branch
+`review-followups` (one commit per phase). Open: 8.1 (baseline and comparison
+benchmark runs, real paid agent sessions: `tools/agent_bench/run.py --rev 353b602`
+for the baseline, then at the branch tip). Source: an external review of
 revision `144869e` (the report is kept outside the repo, in
 `~/.codex/visualizations/2026/12/13/…/revue-flutterforge.md`), then the same
 reviewer's critique of revision 1 of this plan. Each finding and each objection

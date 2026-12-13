@@ -202,6 +202,51 @@ const List<String> shippedScriptAssets = <String>[
 
 final RegExp packageNamePattern = RegExp(r'^[a-z][a-z0-9_]*$');
 
+/// Generation progress (step lines and every command's output) goes to the
+/// log file `<app>/.dart_tool/flutterforge/create.log`; the terminal shows it
+/// only with --verbose. Without it, a success prints a short summary and a
+/// failure prints the end of the log on stderr.
+bool verbose = false;
+IOSink? _logSink;
+const String logRelativePath = '.dart_tool/flutterforge/create.log';
+const int failureLogTailLines = 40;
+
+void progress(String line) {
+  if (verbose) {
+    stdout.writeln(line);
+  }
+  _logSink?.writeln(line);
+}
+
+/// Opens the log inside the staging directory: it moves with the published
+/// app, and stays with the kept staging directory after a failure.
+void openLog(String stagingPath) {
+  final File file = File('$stagingPath/$logRelativePath');
+  file.parent.createSync(recursive: true);
+  _logSink = file.openWrite();
+}
+
+Future<void> closeLog() async {
+  final IOSink? sink = _logSink;
+  _logSink = null;
+  await sink?.flush();
+  await sink?.close();
+}
+
+/// The last lines of the log, for a failure report (empty with --verbose,
+/// where the output is already on screen).
+String logTail(String logPath) {
+  final File file = File(logPath);
+  if (verbose || !file.existsSync()) {
+    return '';
+  }
+  final List<String> lines = file.readAsLinesSync();
+  final int start = lines.length > failureLogTailLines
+      ? lines.length - failureLogTailLines
+      : 0;
+  return lines.sublist(start).join('\n');
+}
+
 /// A fatal, user-facing error. Carries the process exit code to preserve.
 class FailureException implements Exception {
   FailureException(this.message, {this.exitCode = 1});
@@ -217,6 +262,7 @@ class ParsedArguments {
     required this.org,
     required this.openInVsCode,
     required this.forwardedArguments,
+    this.verbose = false,
     this.packageName,
     this.description,
   });
@@ -225,6 +271,9 @@ class ParsedArguments {
   final String destination;
   final String org;
   final bool openInVsCode;
+
+  /// `--verbose`: stream every step and command to the terminal.
+  final bool verbose;
 
   /// Explicit `--project-name`, if the caller supplied one.
   final String? packageName;
@@ -262,6 +311,12 @@ void printUsage() {
   stdout.writeln(
     '  --no-open                   Do not open the project in VS Code when done.',
   );
+  stdout.writeln(
+    '  --verbose                   Stream every step and command output (default:',
+  );
+  stdout.writeln(
+    '                              a short summary; full log in $logRelativePath).',
+  );
   stdout.writeln('  -h, --help                  Show this help.');
   stdout.writeln('');
   stdout.writeln(
@@ -292,6 +347,7 @@ void main(List<String> args) async {
       printUsage();
       return;
     }
+    verbose = parsed.verbose;
 
     final String templateRoot = resolveTemplateRoot();
     validateTemplate(templateRoot);
@@ -311,12 +367,17 @@ void main(List<String> args) async {
     preflightDestination(destination, templateRoot);
 
     stagingPath = createStagingDirectory(destination);
-    stdout.writeln(
-      "🚀 Creating Flutter project '$packageName' in '$destination'...",
-    );
-    stdout.writeln('   Organization: ${parsed.org}');
-    stdout.writeln('🏗️  Staging directory: $stagingPath');
-    stdout.writeln(
+    openLog(stagingPath);
+    if (!verbose) {
+      stdout.writeln(
+        "Creating '$packageName' in '$destination' (a few minutes; "
+        '--verbose streams every step)...',
+      );
+    }
+    progress("🚀 Creating Flutter project '$packageName' in '$destination'...");
+    progress('   Organization: ${parsed.org}');
+    progress('🏗️  Staging directory: $stagingPath');
+    progress(
       '   Generation is verified inside staging before the directory is published. '
       'This protects ordinary retries, not concurrent writers to the same destination.',
     );
@@ -341,9 +402,9 @@ void main(List<String> args) async {
     await runCommand('flutter', <String>['gen-l10n']);
     writeReadme(templateRoot, packageName);
     replacePlaceholderInTemplateCopies(packageName);
-    writeTemplateStamp(templateRoot);
+    final String? templateCommit = writeTemplateStamp(templateRoot);
 
-    stdout.writeln('🔧 Running build_runner for code generation...');
+    progress('🔧 Running build_runner for code generation...');
     await runCommand('dart', <String>[
       'run',
       'build_runner',
@@ -351,7 +412,7 @@ void main(List<String> args) async {
       '--delete-conflicting-outputs',
     ]);
 
-    stdout.writeln('🧪 Running fverify smoke test (analyze + tests)...');
+    progress('🧪 Running fverify smoke test (analyze + tests)...');
     await runCommand('bash', <String>['scripts/fverify.sh']);
 
     // Recheck the final destination right before publishing.
@@ -369,11 +430,25 @@ void main(List<String> args) async {
     Directory.current = publishedPath;
 
     // The directory moved: refresh path-dependent metadata at the final path.
-    stdout.writeln('🔁 Refreshing package resolution at the final path...');
+    progress('🔁 Refreshing package resolution at the final path...');
     await runCommand('flutter', <String>['pub', 'get']);
     rewriteStagingPathReferences(stagedAt, destination);
 
-    stdout.writeln('✅ Project setup complete! Published to: $publishedPath');
+    progress('✅ Project setup complete! Published to: $publishedPath');
+    await closeLog();
+    if (!verbose) {
+      stdout.writeln('✅ Project setup complete! Published to: $publishedPath');
+      stdout.writeln('   Package: $packageName');
+      stdout.writeln(
+        '   Template: ${templateCommit == null ? 'unknown (not a git checkout)' : templateCommit.substring(0, 12)}',
+      );
+      stdout.writeln('   Log: $publishedPath/$logRelativePath');
+      stdout.writeln('Next:');
+      stdout.writeln("   cd '$publishedPath' && ./scripts/fmap.sh");
+      stdout.writeln(
+        '   ./scripts/fverify.sh --fix   # before finishing any change',
+      );
+    }
 
     if (parsed.openInVsCode) {
       stdout.writeln('📝 Opening project in VS Code...');
@@ -388,11 +463,13 @@ void main(List<String> args) async {
       }
     }
   } on FailureException catch (failure) {
+    await closeLog();
     reportFailure(failure.message, stagingPath, publishedPath);
     exit(failure.exitCode);
   } catch (error, stackTrace) {
     // Anything else (a missing tool, a permission error...) takes the same
     // documented path: message, kept staging directory, non-zero exit.
+    await closeLog();
     reportFailure('unexpected failure: $error', stagingPath, publishedPath);
     stderr.writeln(stackTrace);
     exit(1);
@@ -400,6 +477,16 @@ void main(List<String> args) async {
 }
 
 void reportFailure(String message, String? stagingPath, String? publishedPath) {
+  final String? kept = publishedPath ?? stagingPath;
+  if (kept != null) {
+    final String logPath = '$kept/$logRelativePath';
+    final String tail = logTail(logPath);
+    if (tail.isNotEmpty) {
+      stderr.writeln('--- last lines of $logPath ---');
+      stderr.writeln(tail);
+      stderr.writeln('--- end of log ---');
+    }
+  }
   stderr.writeln('Error: $message');
   if (stagingPath != null) {
     stderr.writeln(
@@ -421,6 +508,7 @@ ParsedArguments? parseArguments(List<String> args) {
   String? packageName;
   String? description;
   bool openInVsCode = true;
+  bool verboseOutput = false;
   bool optionsEnded = false;
   final List<String> forwardedArguments = <String>[];
   final Set<String> consumedOptions = <String>{};
@@ -455,6 +543,13 @@ ParsedArguments? parseArguments(List<String> args) {
     }
     if (argument.startsWith('--no-open=')) {
       throw FailureException("Option '--no-open' does not take a value.");
+    }
+    if (argument == '--verbose') {
+      verboseOutput = true;
+      continue;
+    }
+    if (argument.startsWith('--verbose=')) {
+      throw FailureException("Option '--verbose' does not take a value.");
     }
 
     final int equalsIndex = argument.indexOf('=');
@@ -528,6 +623,7 @@ ParsedArguments? parseArguments(List<String> args) {
     org: org,
     openInVsCode: openInVsCode,
     forwardedArguments: forwardedArguments,
+    verbose: verboseOutput,
     packageName: packageName,
     description: description,
   );
@@ -729,19 +825,27 @@ String createStagingDirectory(String destination) {
   return stagingPath;
 }
 
-/// Runs a command with inherited stdio so output streams live. Preserves the
-/// child's nonzero exit code.
+/// Runs a command, its output into the log (live on the terminal with
+/// --verbose). Preserves the child's nonzero exit code.
 Future<void> runCommand(String executable, List<String> arguments) async {
-  stdout.writeln('▶ $executable ${arguments.join(' ')}');
+  progress('▶ $executable ${arguments.join(' ')}');
   final Process process;
   try {
     process = await Process.start(
       executable,
       arguments,
-      mode: ProcessStartMode.inheritStdio,
+      mode: verbose ? ProcessStartMode.inheritStdio : ProcessStartMode.normal,
     );
   } on ProcessException catch (error) {
     throw FailureException('Could not run "$executable": ${error.message}');
+  }
+  if (!verbose) {
+    // Into the log; both streams drained so the child never blocks on a pipe.
+    await process.stdin.close();
+    await Future.wait(<Future<void>>[
+      process.stdout.forEach((List<int> chunk) => _logSink?.add(chunk)),
+      process.stderr.forEach((List<int> chunk) => _logSink?.add(chunk)),
+    ]);
   }
   final int code = await process.exitCode;
   if (code != 0) {
@@ -754,21 +858,21 @@ Future<void> runCommand(String executable, List<String> arguments) async {
 
 /// Copies every template-owned asset into the current (staging) directory.
 Future<void> copyTemplateAssets(String templateRoot) async {
-  stdout.writeln("📂 Copying 'lib' folder from template...");
+  progress("📂 Copying 'lib' folder from template...");
   final Directory libDestination = Directory('lib');
   if (libDestination.existsSync()) {
     libDestination.deleteSync(recursive: true);
   }
   copyDirectory(Directory('$templateRoot/lib'), libDestination);
 
-  stdout.writeln("🧪 Copying 'test' folder from template...");
+  progress("🧪 Copying 'test' folder from template...");
   final Directory testDestination = Directory('test');
   if (testDestination.existsSync()) {
     testDestination.deleteSync(recursive: true);
   }
   copyDirectory(Directory('$templateRoot/test'), testDestination);
 
-  stdout.writeln('📜 Copying shipped scripts (explicit allowlist)...');
+  progress('📜 Copying shipped scripts (explicit allowlist)...');
   final Directory scriptsDestination = Directory('scripts');
   if (!scriptsDestination.existsSync()) {
     scriptsDestination.createSync();
@@ -794,42 +898,42 @@ Future<void> copyTemplateAssets(String templateRoot) async {
 
   final Directory codexSource = Directory('$templateRoot/.codex');
   if (codexSource.existsSync()) {
-    stdout.writeln("🤖 Copying '.codex' folder...");
+    progress("🤖 Copying '.codex' folder...");
     copyDirectory(codexSource, Directory('.codex'));
   }
 
   final Directory agentsSource = Directory('$templateRoot/.agents');
   if (agentsSource.existsSync()) {
-    stdout.writeln("🤖 Copying '.agents' folder...");
+    progress("🤖 Copying '.agents' folder...");
     copyDirectory(agentsSource, Directory('.agents'));
   }
 
   final File agentsInstructionsSource = File('$templateRoot/AGENTS.md');
   if (agentsInstructionsSource.existsSync()) {
-    stdout.writeln("🤖 Copying 'AGENTS.md'...");
+    progress("🤖 Copying 'AGENTS.md'...");
     agentsInstructionsSource.copySync('AGENTS.md');
   }
 
   final File removeCounterSource = File('$templateRoot/remove_counter.sh');
   if (removeCounterSource.existsSync()) {
-    stdout.writeln("🧹 Copying 'remove_counter.sh'...");
+    progress("🧹 Copying 'remove_counter.sh'...");
     removeCounterSource.copySync('remove_counter.sh');
     if (!Platform.isWindows) {
       await runCommand('chmod', <String>['+x', 'remove_counter.sh']);
     }
   }
 
-  stdout.writeln("⚙️  Copying 'analysis_options.yaml'...");
+  progress("⚙️  Copying 'analysis_options.yaml'...");
   File('$templateRoot/analysis_options.yaml').copySync('analysis_options.yaml');
 
   // Code generation scope (freezed/json_serializable only where annotated
   // classes live): copied before build_runner runs in staging.
-  stdout.writeln("⚙️  Copying 'build.yaml'...");
+  progress("⚙️  Copying 'build.yaml'...");
   File('$templateRoot/build.yaml').copySync('build.yaml');
 
   // The generated app carries its OWN standalone quality workflow — never a
   // reference to this repository's template-verification harness.
-  stdout.writeln("🤖 Copying '.github/workflows/flutter-ci.yml'...");
+  progress("🤖 Copying '.github/workflows/flutter-ci.yml'...");
   final Directory workflowDestination = Directory('.github/workflows');
   workflowDestination.createSync(recursive: true);
   File('$templateRoot/templates/github/workflows/flutter-ci.yml')
@@ -837,13 +941,13 @@ Future<void> copyTemplateAssets(String templateRoot) async {
 
   final File l10nSource = File('$templateRoot/l10n.yaml');
   if (l10nSource.existsSync()) {
-    stdout.writeln("🌐 Copying 'l10n.yaml'...");
+    progress("🌐 Copying 'l10n.yaml'...");
     l10nSource.copySync('l10n.yaml');
   }
 
   final File gitignoreTemplate = File('$templateRoot/template-gitignore');
   if (gitignoreTemplate.existsSync()) {
-    stdout.writeln("📋 Updating '.gitignore'...");
+    progress("📋 Updating '.gitignore'...");
     final File gitignoreFile = File('.gitignore');
     final String content = gitignoreFile.existsSync()
         ? gitignoreFile.readAsStringSync()
@@ -855,7 +959,7 @@ Future<void> copyTemplateAssets(String templateRoot) async {
 
   final Directory fontSource = Directory('$templateRoot/fonts');
   if (fontSource.existsSync()) {
-    stdout.writeln('🔤 Setting up Inter font...');
+    progress('🔤 Setting up Inter font...');
     final Directory fontDestination = Directory('assets/fonts');
     if (!fontDestination.existsSync()) {
       fontDestination.createSync(recursive: true);
@@ -870,7 +974,7 @@ void processPubspec({
   required String packageName,
   required bool hasCustomDescription,
 }) {
-  stdout.writeln('🧹 Cleaning and configuring pubspec.yaml...');
+  progress('🧹 Cleaning and configuring pubspec.yaml...');
   final File pubspecFile = File('pubspec.yaml');
   String content = pubspecFile.readAsStringSync();
 
@@ -924,7 +1028,7 @@ void processPubspec({
 
 /// Adds localization packages and every package from packages_to_add.json.
 Future<void> addPackages(String templateRoot) async {
-  stdout.writeln('🌐 Adding localization packages...');
+  progress('🌐 Adding localization packages...');
   await runCommand('flutter', <String>[
     'pub',
     'add',
@@ -935,7 +1039,7 @@ Future<void> addPackages(String templateRoot) async {
 
   final File packagesFile = File('$templateRoot/packages_to_add.json');
   if (packagesFile.existsSync()) {
-    stdout.writeln('📦 Adding packages from packages_to_add.json...');
+    progress('📦 Adding packages from packages_to_add.json...');
     final Map<String, dynamic> json =
         jsonDecode(packagesFile.readAsStringSync()) as Map<String, dynamic>;
 
@@ -967,7 +1071,7 @@ Future<void> addPackages(String templateRoot) async {
 /// were shipped too, so the commit alone does not reproduce them. Skipped
 /// (with a warning) when the template is not its own git checkout or git is
 /// missing.
-void writeTemplateStamp(String templateRoot) {
+String? writeTemplateStamp(String templateRoot) {
   String? git(List<String> arguments) {
     try {
       final ProcessResult result = Process.runSync('git', <String>[
@@ -994,7 +1098,7 @@ void writeTemplateStamp(String templateRoot) {
       'installed); .flutterforge.json not written. Future upgrades will detect '
       'the base by file matching instead.',
     );
-    return;
+    return null;
   }
   // Untracked files count too: a new, uncommitted script that ships would
   // otherwise leave the stamp claiming a clean commit.
@@ -1007,6 +1111,7 @@ void writeTemplateStamp(String templateRoot) {
   File(
     '.flutterforge.json',
   ).writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(stamp)}\n');
+  return head;
 }
 
 /// `flutter create` and `pub get` ran inside the staging directory, and the
@@ -1036,7 +1141,7 @@ void rewriteStagingPathReferences(String stagingPath, String destination) {
 void writeReadme(String templateRoot, String packageName) {
   final File readmeTemplate = File('$templateRoot/template-README.md');
   if (readmeTemplate.existsSync()) {
-    stdout.writeln('📄 Setting up README.md from template...');
+    progress('📄 Setting up README.md from template...');
     final String readmeContent = readmeTemplate.readAsStringSync().replaceAll(
       '{PROJECT_NAME}',
       packageName,
@@ -1052,7 +1157,7 @@ void writeReadme(String templateRoot, String packageName) {
 /// Substitutes the package-name placeholder only in template-owned text paths
 /// — never in SDK metadata, dependency caches, or unrelated platform files.
 void replacePlaceholderInTemplateCopies(String packageName) {
-  stdout.writeln(
+  progress(
     "✏️  Replacing placeholder package name '$templatePackageNamePlaceholder' "
     "with '$packageName' in template-owned files...",
   );

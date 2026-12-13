@@ -570,6 +570,10 @@ class TestSubprocessFailure(unittest.TestCase):
             result = run_generator(["--no-open", "my_app"], cwd=parent, env=env)
             self._assert_failure_keeps_staging(result, parent)
             self.assertEqual(len(read_invocations(log)), 1)
+            # The command's own output went to the log; the failure shows its
+            # end on stderr, so nothing needs --verbose to be diagnosed.
+            self.assertIn("simulated failure", result.stderr)
+            self.assertIn("create.log", result.stderr)
 
     def test_late_subprocess_failure_is_reported(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge_fail_") as raw:
@@ -578,6 +582,43 @@ class TestSubprocessFailure(unittest.TestCase):
             result = run_generator(["--no-open", "my_app"], cwd=parent, env=env)
             self._assert_failure_keeps_staging(result, parent)
             self.assertTrue(read_invocations(log), "flutter create should have been attempted")
+
+
+class TestGeneratorOutput(unittest.TestCase):
+    """A success prints a short summary; the full log lands in the app."""
+
+    def test_success_is_short_and_the_log_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_out_") as raw:
+            workdir = Path(raw).resolve()
+            env, _ = fake_tool_env(workdir)
+            result = run_generator(["--no-open", "my_app"], cwd=workdir, env=env)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            lines = result.stdout.strip().splitlines()
+            self.assertLessEqual(len(lines), 15, msg=result.stdout)
+            self.assertIn("Project setup complete", result.stdout)
+            self.assertIn("./scripts/fverify.sh --fix", result.stdout)
+            self.assertNotIn("▶ flutter create", result.stdout)
+            log = workdir / "my_app" / ".dart_tool" / "flutterforge" / "create.log"
+            self.assertTrue(log.is_file())
+            self.assertIn("▶ flutter create", log.read_text())
+
+    def test_verbose_streams_every_step(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_out_") as raw:
+            workdir = Path(raw).resolve()
+            env, _ = fake_tool_env(workdir)
+            result = run_generator(["--no-open", "--verbose", "my_app"], cwd=workdir, env=env)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("▶ flutter create", result.stdout)
+            self.assertIn("Copying 'lib' folder", result.stdout)
+
+    def test_verbose_takes_no_value(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_out_") as raw:
+            workdir = Path(raw).resolve()
+            env, log = fake_tool_env(workdir)
+            result = run_generator(["--verbose=yes", "my_app"], cwd=workdir, env=env)
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("does not take a value", result.stderr)
+            self.assertFalse(read_invocations(log))
 
 
 # ----------------------------------------------------------------------------------
@@ -1970,6 +2011,23 @@ class TestCommitGuard(unittest.TestCase):
         self._git("commit", "-qam", "verified")
         (self.app / "lib" / "a.dart").unlink()
         self._git("commit", "-qam", "unverified deletion", ok=False)
+
+    def test_partially_staged_file_warns_but_commits(self) -> None:
+        # The verified state is the working tree: a file staged only in part
+        # is committed in a version fverify never checked.
+        self._verify()
+        self._git("add", "-A")
+        self._git("commit", "-qm", "base")
+        (self.app / "lib" / "a.dart").write_text("// staged half\n")
+        self._git("add", "lib/a.dart")
+        (self.app / "lib" / "a.dart").write_text("// staged half\n// unstaged half\n")
+        self._verify()
+        partial = self._git("commit", "-qm", "partial")
+        self.assertIn("staged only in part", partial.stderr)
+        self.assertIn("lib/a.dart", partial.stderr)
+        self._git("add", "-A")
+        whole = self._git("commit", "-qm", "whole")
+        self.assertNotIn("staged only in part", whole.stderr)
 
     def test_narrowed_run_is_not_recorded(self) -> None:
         self._verify("--name", "one")

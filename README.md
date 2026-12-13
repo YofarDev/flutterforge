@@ -63,6 +63,7 @@ dart create_project.dart [options] <destination>
 | `--description=<desc>` or `--description <desc>` | Project description. A supplied description is kept verbatim; otherwise a default one is written. |
 | `--platforms=<platforms>` | Comma-separated platform list forwarded to `flutter create`. |
 | `--no-open` | Do not open the project in VS Code. VS Code (if requested) opens only after successful publication. |
+| `--verbose` | Stream every step and command output. By default the terminal shows a short summary (or, on failure, the end of the log) and the full log goes to `<app>/.dart_tool/flutterforge/create.log`. |
 | `-h`, `--help` | Show usage. |
 
 The destination must not exist and must be outside this checkout. Full

@@ -8,7 +8,9 @@
 # directory, so code verified in one worktree can be committed from another.
 #
 # The fingerprint covers the working tree (tracked + untracked, not ignored),
-# not the index: verified work can be split into several commits. pubspec.yaml
+# not the index: verified work can be split into several commits. A file that
+# is staged only in part draws a warning (its committed version was never
+# verified as such). pubspec.yaml
 # is left out on purpose (a version bump needs no new run); pubspec.lock
 # carries the dependency changes. Markdown files are ignored.
 #
@@ -59,7 +61,21 @@ case "${1:-}" in
     ;;
   check)
     if git diff --cached --quiet -- "${PATHS[@]}"; then exit 0; fi
-    if grep -qxF "$(fingerprint)" "$VERIFIED" 2>/dev/null; then exit 0; fi
+    if grep -qxF "$(fingerprint)" "$VERIFIED" 2>/dev/null; then
+      # The verified state is the working tree: a file staged only in part is
+      # committed in a version fverify never saw. Warn, don't block (CI checks
+      # the commit itself).
+      PARTIAL="$(LC_ALL=C comm -12 \
+        <(git -c core.quotepath=off diff --name-only -- "${PATHS[@]}" | LC_ALL=C sort) \
+        <(git -c core.quotepath=off diff --cached --name-only -- "${PATHS[@]}" | LC_ALL=C sort))"
+      if [ -n "$PARTIAL" ]; then
+        {
+          echo "[guard] warning: these files are staged only in part, so the committed version differs from what fverify checked (CI checks the commit):"
+          printf '%s\n' "$PARTIAL" | sed 's/^/[guard]   /'
+        } >&2
+      fi
+      exit 0
+    fi
     {
       echo "[guard] commit refused: this code has not passed ./scripts/fverify.sh since its last change."
       echo "[guard] Run './scripts/fverify.sh --fix', stage what it rewrote, then commit again."
