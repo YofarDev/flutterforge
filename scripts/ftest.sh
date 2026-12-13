@@ -9,7 +9,8 @@
 #   ./scripts/ftest.sh                          # full suite ("heavy" lane)
 #   ./scripts/ftest.sh --slowest[=N] [paths]    # + the N slowest files/tests
 #   ./scripts/ftest.sh --changed[=REF]          # only the tests the git diff
-#                                               # (vs HEAD or REF) can affect
+#                                               # (vs HEAD, or the merge-base of
+#                                               # REF and HEAD) can affect
 #   ./scripts/ftest.sh --reporter expanded test/core/
 #
 # What it does:
@@ -47,8 +48,9 @@
 # load times are visible): it records the run with the JSON file reporter and
 # prints the N slowest test files (load + run) and tests. Needs `uv`.
 #
-# --changed[=REF] maps `git diff REF` (default HEAD: staged + unstaged) plus
-# untracked files to tests with scripts/fdeps.py (needs `uv`): a feature's
+# --changed[=REF] maps the git diff against `git merge-base REF HEAD` (so
+# commits added to REF after the branch point select nothing; default HEAD:
+# staged + unstaged) plus untracked files to tests with scripts/fdeps.py (needs `uv`): a feature's
 # tests and its consumers', never less than needed; core/, pubspec, ARB,
 # helpers or anything unplaceable runs the FULL suite (one line says why).
 # Only non-code changes: "nothing to test". A scoped run never stamps the

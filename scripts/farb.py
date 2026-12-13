@@ -36,6 +36,11 @@ import re
 import sys
 import unicodedata
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from internal import git_changes as gitc  # noqa: E402
+
 PLURAL_ORDER = ["zero", "one", "two", "few", "many", "other"]
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 WORD_RE = re.compile(r"\w", re.UNICODE)
@@ -894,6 +899,177 @@ def run_check(root, arb_dir_arg, lang_arg, glossary_arg):
 
 
 # --------------------------------------------------------------------------
+# diff: which translations to look at again (advisory)
+# --------------------------------------------------------------------------
+
+DIFF_LIMIT = 40
+
+
+def _message_keys(data):
+    return {k: v for k, v in data.items() if not k.startswith("@") and isinstance(v, str)}
+
+
+def _bare(text):
+    """Text without whitespace and punctuation (for the 'punctuation' tag)."""
+    return "".join(c for c in text if unicodedata.category(c)[0] not in "PZC")
+
+
+def _old_arb(root, mb, path):
+    """Parsed ARB at the merge-base (dict), {} when absent or unreadable."""
+    text = gitc.show_at(root, mb, os.path.relpath(path, root).replace(os.sep, "/"))
+    if text is None:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def compute_diff(root, base_arg, arb_dir_arg, lang_arg):
+    """Return the diff as a dict. Raises ConfigError for usage/config/git problems."""
+    try:
+        label, mb = gitc.resolve_base(root, base_arg)
+    except gitc.GitError as e:
+        raise ConfigError("%s\nNext: pass `--base <ref>`." % e)
+    cfg = load_config(root, arb_dir_arg, lang_arg, None)
+    now, err = load_strict(cfg.template_path)
+    if err:
+        raise ConfigError("%s: %s" % (os.path.relpath(cfg.template_path, root), err))
+    old = _old_arb(root, mb, cfg.template_path)
+    now_m, old_m = _message_keys(now), _message_keys(old)
+    added = [k for k in now_m if k not in old_m]
+    deleted = [k for k in old_m if k not in now_m]
+    modified = {}
+    for k, v in now_m.items():
+        if k in old_m and old_m[k] != v:
+            modified[k] = "punctuation" if _bare(old_m[k]) == _bare(v) else "text"
+    targets = {}
+    for loc, path in cfg.targets:
+        tdata, terr = load_strict(path)
+        if terr:
+            print("warn: %s: %s (skipped)" % (os.path.relpath(path, root), terr), file=sys.stderr)
+            continue
+        targets[loc] = (_message_keys(tdata), _message_keys(_old_arb(root, mb, path)))
+
+    def meta(k):
+        m = now.get("@" + k)
+        return m if isinstance(m, dict) else {}
+
+    outdated, missing, stale = {}, {}, {}
+    for k, change in modified.items():
+        for loc, (tn, to) in targets.items():
+            if k in tn and k in to and tn[k] == to[k]:
+                e = outdated.setdefault(k, {"previousSource": old_m[k], "currentSource": now_m[k],
+                                            "change": change, "meta": meta(k), "locales": {}})
+                e["locales"][loc] = tn[k]
+    for k in list(added) + list(modified):
+        for loc, (tn, _to) in targets.items():
+            if k not in tn:
+                e = missing.setdefault(k, {"currentSource": now_m[k], "meta": meta(k), "locales": []})
+                e["locales"].append(loc)
+    for k in deleted:
+        for loc, (tn, _to) in targets.items():
+            if k in tn:
+                stale.setdefault(k, []).append(loc)
+    return {"base": label, "mergeBase": mb, "template": os.path.basename(cfg.template_path),
+            "lang": (cfg.targets[0][0] if cfg.targets else lang_arg) if lang_arg else None,
+            "nTargets": len(targets),
+            "added": added, "deleted": deleted, "modified": modified,
+            "outdated": outdated, "missing": missing, "stale": stale}
+
+
+def diff_json(d):
+    single = d["lang"] is not None
+    out = {"base": d["base"], "mergeBase": d["mergeBase"][:7]}
+    if single:
+        out["lang"] = d["lang"]
+    outdated = {}
+    for k, e in d["outdated"].items():
+        item = {"previousSource": e["previousSource"], "currentSource": e["currentSource"]}
+        if single:
+            item["currentTranslation"] = next(iter(e["locales"].values()))
+        item["change"] = e["change"]
+        item["meta"] = e["meta"]
+        if not single:
+            item["locales"] = list(e["locales"])
+        outdated[k] = item
+    missing = {}
+    for k, e in d["missing"].items():
+        item = {"currentSource": e["currentSource"], "meta": e["meta"]}
+        if not single:
+            item["locales"] = e["locales"]
+        missing[k] = item
+    out["outdated"] = outdated
+    out["missing"] = missing
+    out["stale"] = list(d["stale"]) if single else d["stale"]
+    return out
+
+
+def _bucket(lines, rows):
+    for row in rows[:DIFF_LIMIT]:
+        lines.append(row)
+    if len(rows) > DIFF_LIMIT:
+        lines.append("  … %d more (use `--json`)" % (len(rows) - DIFF_LIMIT))
+
+
+def diff_text(d):
+    lines = ["ARB changes since %s (merge-base %s), source: %s" % (d["base"], d["mergeBase"][:7], d["template"])]
+    nA, nD, nM = len(d["added"]), len(d["deleted"]), len(d["modified"])
+    if not (nA or nD or nM):
+        lines.append("No key changed in the source ARB file.")
+        return "\n".join(lines)
+    punct = sum(1 for c in d["modified"].values() if c == "punctuation")
+    lines.append("%-11s %s" % ("Added", _plural(nA, "key")))
+    mod = "%-11s %s" % ("Modified", _plural(nM, "key"))
+    if punct:
+        mod += " (%d punctuation/whitespace only: review the adaptation)" % punct
+    lines.append(mod)
+    lines.append("%-11s %s" % ("Deleted", _plural(nD, "key")))
+    single = d["lang"] is not None
+
+    def width(keys):
+        return max(len(k) for k in keys) + 2
+
+    if d["outdated"]:
+        lines += ["", "Potentially outdated translations"]
+        w = width(d["outdated"])
+        rows = []
+        for k, e in d["outdated"].items():
+            row = "  %-*s %s" % (w, k, _plural(len(e["locales"]), "locale"))
+            if e["change"] == "punctuation":
+                row += "   (punctuation/whitespace)"
+            rows.append(row)
+        _bucket(lines, rows)
+    if d["missing"]:
+        lines += ["", "Missing translations"]
+        w = width(d["missing"])
+        _bucket(lines, ["  %-*s %s" % (w, k, _plural(len(e["locales"]), "locale"))
+                        for k, e in d["missing"].items()])
+    if d["stale"]:
+        lines += ["", "Still present after deletion"]
+        w = width(d["stale"])
+        _bucket(lines, ["  %-*s %s (%s)" % (w, k, _plural(len(v), "locale"), ", ".join(v))
+                        for k, v in d["stale"].items()])
+    if not (d["outdated"] or d["missing"] or d["stale"]):
+        lines += ["", "Nothing to review in %s." % ("this locale" if single else "the target files")]
+    return "\n".join(lines)
+
+
+def run_diff(root, base_arg, arb_dir_arg, lang_arg, as_json):
+    d = compute_diff(root, base_arg, arb_dir_arg, lang_arg)
+    if as_json:
+        print(json.dumps(diff_json(d), ensure_ascii=False, indent=1))
+    else:
+        print(diff_text(d))
+    return 0
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -906,6 +1082,11 @@ def build_parser():
     c.add_argument("arb_dir", nargs="?", default=None)
     c.add_argument("--lang", default=None)
     c.add_argument("--glossary", default=None)
+    d = sub.add_parser("diff", help="advisory: translations to review after source changes")
+    d.add_argument("arb_dir", nargs="?", default=None)
+    d.add_argument("--base", default=None, help="compare against merge-base of REF and HEAD (default: main, master, HEAD)")
+    d.add_argument("--lang", default=None)
+    d.add_argument("--json", action="store_true")
     s = sub.add_parser("score", help="advisory scoring (not implemented yet)")
     s.add_argument("lang")
     return p
@@ -920,10 +1101,16 @@ def main(argv=None):
     if args.cmd == "score":
         print("farb score: not implemented yet (advisory LaBSE + back-translation; see target-languages.md §6.3)")
         return 0
-    if args.cmd != "check":
+    if args.cmd not in ("check", "diff"):
         parser.print_usage(sys.stderr)
         return 2
     root = os.path.abspath(args.root or os.getcwd())
+    if args.cmd == "diff":
+        try:
+            return run_diff(root, args.base, args.arb_dir, args.lang, args.json)
+        except ConfigError as e:
+            print("farb: error: %s" % e, file=sys.stderr)
+            return 2
     try:
         rep = run_check(root, args.arb_dir, args.lang, args.glossary)
     except ConfigError as e:
