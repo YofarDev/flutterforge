@@ -1,0 +1,1 @@
+Bug report: on the Home screen, when the user pulls to refresh (or taps retry) twice in quick succession on a slow network, the screen sometimes ends up showing the older welcome message instead of the newest one. Find the cause and fix it.

@@ -128,6 +128,16 @@ else
   exit 1
 fi
 
+# -- 3f. Agent benchmark unit tests (tools/agent_bench/run.py; no agent run) ---
+step "Agent benchmark unit tests (tools/test_agent_bench.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \
+       pytest -q -p no:cacheprovider tools/test_agent_bench.py ); then
+  ok "agent_bench tests passed"
+else
+  fail "agent_bench tests failed."
+  exit 1
+fi
+
 # -- 3e. Disk cleanup tool unit tests (scripts/fclean.py; temp git repos) ------
 step "Disk cleanup tool unit tests (tools/test_fclean.py)..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \

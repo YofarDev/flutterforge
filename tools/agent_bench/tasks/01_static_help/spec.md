@@ -1,0 +1,1 @@
+Add a Help page to this app. It explains in two or three short sentences what the app does and how to reach the counter. Users open it from a button on the Home screen. The page has no data to load. Every user-facing text must exist in both English and French.

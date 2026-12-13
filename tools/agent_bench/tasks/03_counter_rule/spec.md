@@ -1,0 +1,1 @@
+Change a counter rule: when milestones are enabled in the counter settings and the current count is at or above the milestone interval, each increment adds twice the step size. Decrements are unchanged, and nothing changes when milestones are disabled.
