@@ -734,6 +734,12 @@ def test_diff_punctuation_only_is_listed_and_tagged(repo, capsys):
     assert json.loads(js)["outdated"]["a"]["change"] == "punctuation"
 
 
+def test_diff_placeholder_turned_into_text_is_not_punctuation(repo, capsys):
+    _arb(repo, "en", {**BASE_EN, "b": "Total: amount"})
+    _, js, _ = _diff(repo, capsys, "--json")
+    assert json.loads(js)["outdated"]["b"]["change"] == "text"
+
+
 def test_diff_meta_is_copied_verbatim_and_json_shapes(repo, capsys):
     _arb(repo, "en", {**BASE_EN, "b": "Sum: {amount}"})
     _, js, _ = _diff(repo, capsys, "--json", "--lang", "de")

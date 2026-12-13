@@ -914,6 +914,19 @@ def _bare(text):
     return "".join(c for c in text if unicodedata.category(c)[0] not in "PZC")
 
 
+def _change_kind(old, new, cfg):
+    """'punctuation' when only punctuation/whitespace changed AND the ICU
+    arguments are the same; braces are punctuation to _bare, so `{a}` -> `a`
+    (a placeholder turned into text) must stay a 'text' change."""
+    if _bare(old) != _bare(new):
+        return "text"
+    old_nodes, old_err = parse_icu(old, cfg.relax, cfg.escaping)
+    new_nodes, new_err = parse_icu(new, cfg.relax, cfg.escaping)
+    if old_err or new_err:
+        return "text"
+    return "punctuation" if arg_kinds(old_nodes) == arg_kinds(new_nodes) else "text"
+
+
 def _old_arb(root, mb, path):
     """Parsed ARB at the merge-base (dict), {} when absent or unreadable."""
     text = gitc.show_at(root, mb, os.path.relpath(path, root).replace(os.sep, "/"))
@@ -947,7 +960,7 @@ def compute_diff(root, base_arg, arb_dir_arg, lang_arg):
     modified = {}
     for k, v in now_m.items():
         if k in old_m and old_m[k] != v:
-            modified[k] = "punctuation" if _bare(old_m[k]) == _bare(v) else "text"
+            modified[k] = _change_kind(old_m[k], v, cfg)
     targets = {}
     for loc, path in cfg.targets:
         tdata, terr = load_strict(path)
