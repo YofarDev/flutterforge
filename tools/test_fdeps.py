@@ -289,3 +289,40 @@ def test_explicit_ref_uses_merge_base_not_ref_tip(app):
     assert out.stdout.splitlines()[0] == "PATHS"
     assert "test/features/c/" in out.stdout
     assert "test/features/d/" not in out.stdout.replace("uses_a", "")
+
+
+# -- imports / dead ------------------------------------------------------------
+
+
+def test_imports_graph_resolves_forms(tmp_path):
+    app = (tmp_path / "app").resolve()
+    write(app, "pubspec.yaml", "name: fx\n")
+    write(app, "lib/main.dart",
+          "import 'package:fx/a.dart';\nimport 'package:other/o.dart';\nimport 'dart:io';\n"
+          "import 'sub/../b.dart' if (dart.library.io) 'c.dart' show X;\n"
+          "export 'd.dart';\npart 'e.dart';\n")
+    for n in "abcde":
+        write(app, f"lib/{n}.dart", "part of 'main.dart';\n" if n == "e" else "")
+    out = subprocess.run([sys.executable, str(FDEPS), "imports"], cwd=app, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    import json
+    graph = json.loads(out.stdout)
+    assert graph["lib/main.dart"] == ["lib/a.dart", "lib/b.dart", "lib/c.dart", "lib/d.dart", "lib/e.dart"]
+    assert graph["lib/e.dart"] == []  # `part of` is not an edge
+
+
+def test_directive_uris_all_conditional_branches():
+    text = "import 'a.dart'\n    if (dart.library.io) 'b.dart'\n    if (dart.library.html) 'c.dart';\n"
+    assert fdeps.directive_uris(text) == ["a.dart", "b.dart", "c.dart"]
+
+
+def test_dead_report_shortest_test_path_and_cluster():
+    graph = {
+        "lib/main.dart": [], "lib/x.dart": ["lib/y.dart"], "lib/y.dart": [],
+        "lib/a.dart": ["lib/b.dart"], "lib/b.dart": ["lib/a.dart"],
+        "test/t_test.dart": ["lib/x.dart"],
+    }
+    rep = fdeps.dead_report(graph, False)
+    assert rep["clusters"] == [["lib/a.dart", "lib/b.dart"]]
+    paths = {t["file"]: t["path"] for t in rep["test_only"]}
+    assert paths["lib/y.dart"] == ["test/t_test.dart", "lib/x.dart", "lib/y.dart"]
