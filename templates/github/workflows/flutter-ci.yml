@@ -39,6 +39,9 @@ jobs:
       - name: Checkout (read-only)
         uses: actions/checkout@v7
 
+      - name: Install uv (ARB translation gate)
+        uses: astral-sh/setup-uv@v10.2.0
+
       - name: Install Flutter (pinned baseline)
         uses: subosito/flutter-action@v2
         with:

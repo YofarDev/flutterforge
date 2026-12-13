@@ -41,6 +41,12 @@ class AppLogger {
   /// this to `false` there to log plain text.
   static bool useColors = true;
 
+  /// Release builds log an error's type only, without its message or stack
+  /// trace: exceptions from data providers can carry user content, and device
+  /// logs are readable by more than the developer. A crash reporter added
+  /// later should receive the raw error through its own SDK, not this log.
+  static bool redactErrors = kReleaseMode;
+
   static final RegExp _ansiEscape = RegExp('\x1B\\[[0-9;]*m');
 
   static void _print(String line) =>
@@ -180,6 +186,15 @@ class AppLogger {
       ..write('$messageColor$message$_reset');
 
     _print(buffer.toString());
+
+    if (redactErrors) {
+      if (error != null) {
+        _print(
+          '$_italic$_dim${_callerColor(level)}  └─ Error: ${error.runtimeType}$_reset',
+        );
+      }
+      return; // no stack trace either
+    }
 
     if (error != null) {
       _print('$_italic$_dim${_callerColor(level)}  ┌─ Error$_reset');

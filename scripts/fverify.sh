@@ -175,13 +175,17 @@ fi
 # -- 1b. ARB translation gate (non-mutating) -------------------------------------
 # scripts/farb.sh check: keys, placeholders, ICU syntax, CLDR plural categories,
 # glossary terms, script and length rules for every translated ARB file. Runs
-# only when the app has a template ARB; needs uv (skipped with a notice when uv
-# is missing, e.g. on a CI image without it). A failure does not stop the run,
-# like the format check, so analysis and tests still report in the same pass.
+# only when the app has a template ARB; needs uv. Locally a missing uv skips it
+# with a notice; on CI (CI=true) a missing uv fails the gate, so unchecked
+# translations never pass there. A failure does not stop the run, like the
+# format check, so analysis and tests still report in the same pass.
 ARB_OK=true
 if [ -f "$SCRIPT_DIR/farb.sh" ] && { [ -f l10n.yaml ] || [ -f lib/l10n/app_en.arb ]; }; then
   step "ARB gate (scripts/farb.sh check)"
-  if ! command -v uv >/dev/null 2>&1; then
+  if ! command -v uv >/dev/null 2>&1 && [ "${CI:-}" = "true" ]; then
+    ARB_OK=false
+    fail "uv not found — the ARB gate cannot run on CI. Install uv in the workflow (astral-sh/setup-uv)."
+  elif ! command -v uv >/dev/null 2>&1; then
     echo "[verify] uv not found — ARB gate skipped (install uv to enforce it)."
   elif bash "$SCRIPT_DIR/farb.sh" check; then
     ok "ARB files pass"

@@ -4,7 +4,8 @@ Inserts, at the `// fgen:` markers:
   lib/core/di/service_locator.dart        import + register<Feature>Feature(getIt);
   lib/core/router/app_router.dart         import + ...<feature>Routes(getIt),
   lib/core/router/route_constants.dart    static const String <feature> = '/<snake>';
-  test/core/di/service_locator_test.dart  imports + repository resolution check
+  test/core/di/service_locator_test.dart  imports + repository resolution check,
+                                          and (optional marker) the fresh-cubit check
 
 Usage:
   fwire.py check APP_ROOT SNAKE PASCAL CAMEL PROJECT   # before generation
@@ -16,6 +17,9 @@ fgen never publishes a half-wired feature.
 `apply` wires every file whose marker exists and prints the exact manual edit
 for any file without one (a marker removed after `check`); it exits 2 when
 something was left to do by hand.
+Optional markers (`// fgen:route-cubits`, added after the first apps were
+generated) are never required: without one, `apply` prints the line to add as
+a note and still exits 0.
 Prints the paths it changed (one per line, prefixed `wired:`) so the caller
 can format them.
 """
@@ -55,6 +59,15 @@ def plan(snake: str, pascal: str, camel: str, project: str) -> list[dict]:
                 f"import 'package:{project}/features/{snake}/domain/repositories/{snake}_repository.dart';",
             ],
             "line": f"expect(getIt<I{pascal}Repository>(), isA<{pascal}Repository>());",
+        },
+        {
+            "path": "test/core/di/service_locator_test.dart",
+            "marker": "// fgen:route-cubits",
+            "imports": [
+                f"import 'package:{project}/features/{snake}/presentation/bloc/{snake}_cubit.dart';",
+            ],
+            "line": f"expectFreshInstances<{pascal}Cubit>();",
+            "optional": True,
         },
     ]
 
@@ -108,7 +121,8 @@ def main(argv: list[str]) -> int:
         print(f"Route constant 'Routes.{camel}' already exists in {constants}.", file=sys.stderr)
         return 1
     if mode == "check":
-        absent = [s for s in steps if marker_line(read(app / s["path"]), s["marker"]) is None]
+        absent = [s for s in steps
+                  if not s.get("optional") and marker_line(read(app / s["path"]), s["marker"]) is None]
         if absent:
             print("Missing fgen markers (add each line where new entries belong, then re-run):",
                   file=sys.stderr)
@@ -117,13 +131,14 @@ def main(argv: list[str]) -> int:
         return 0
 
     manual: list[str] = []
+    notes: list[str] = []
     for step in steps:
         path = app / step["path"]
         text = read(path)
         eol = "\r\n" if "\r\n" in text else "\n"
         marker = marker_line(text, step["marker"])
         if marker is None:
-            manual.append(
+            (notes if step.get("optional") else manual).append(
                 f"  {step['path']}: no '{step['marker']}' marker. Add"
                 + "".join(f"\n      {i}" for i in step["imports"])
                 + f"\n      {step['line']}"
@@ -133,6 +148,9 @@ def main(argv: list[str]) -> int:
         text = text.replace(marker, f"{indent}{step['line']}{eol}{marker}", 1)
         write(path, add_imports(text, step["imports"]))
         print(f"wired: {step['path']}")
+    if notes:
+        print("Optional, by hand (marker missing):")
+        print("\n".join(notes))
     if manual:
         print("Wire these by hand (markers missing):", file=sys.stderr)
         print("\n".join(manual), file=sys.stderr)

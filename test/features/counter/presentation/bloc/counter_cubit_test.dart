@@ -20,6 +20,10 @@ class FakeCounterRepository implements ICounterRepository {
   final List<Completer<Either<Failure, CounterSettings>>> pending =
       <Completer<Either<Failure, CounterSettings>>>[];
 
+  /// Thrown (once) by the next settings read: an unexpected error, not a
+  /// typed failure.
+  Object? throwOnNextRead;
+
   Completer<Either<Failure, CounterSettings>> holdNextRead() {
     final Completer<Either<Failure, CounterSettings>> completer =
         Completer<Either<Failure, CounterSettings>>();
@@ -28,9 +32,16 @@ class FakeCounterRepository implements ICounterRepository {
   }
 
   @override
-  Future<Either<Failure, CounterSettings>> getSettings() => pending.isEmpty
-      ? Future<Either<Failure, CounterSettings>>.value(settings)
-      : pending.removeAt(0).future;
+  Future<Either<Failure, CounterSettings>> getSettings() {
+    final Object? error = throwOnNextRead;
+    if (error != null) {
+      throwOnNextRead = null;
+      return Future<Either<Failure, CounterSettings>>.error(error);
+    }
+    return pending.isEmpty
+        ? Future<Either<Failure, CounterSettings>>.value(settings)
+        : pending.removeAt(0).future;
+  }
 
   @override
   Future<Either<Failure, void>> saveSettings(CounterSettings settings) async =>
@@ -144,6 +155,69 @@ void main() {
         const CounterState(count: 1),
         const CounterState(count: 2),
       ]);
+    });
+
+    test('+ then - at the lower bound apply in gesture order even when '
+        'responses arrive reversed', () async {
+      final FakeCounterRepository repository = FakeCounterRepository();
+      final Completer<Either<Failure, CounterSettings>> first = repository
+          .holdNextRead();
+      final Completer<Either<Failure, CounterSettings>> second = repository
+          .holdNextRead();
+      final CounterCubit cubit = buildCubit(repository);
+      const Either<Failure, CounterSettings> floorAtZero =
+          Right<Failure, CounterSettings>(CounterSettings(minValue: 0));
+
+      final List<CounterState> emissions = await recordWhile(cubit, () async {
+        final Future<void> increment = cubit.increment();
+        final Future<void> decrement = cubit.decrement();
+        // The later gesture's read answers first: clamping makes the order
+        // matter (0 - 1 clamps to 0, then + gives 1 instead of 0).
+        second.complete(floorAtZero);
+        first.complete(floorAtZero);
+        await increment;
+        await decrement;
+      });
+
+      expect(emissions, <CounterState>[
+        const CounterState(count: 1),
+        const CounterState(count: 0),
+      ]);
+    });
+
+    test(
+      'reset then increment works while an older read never answers',
+      () async {
+        final FakeCounterRepository repository = FakeCounterRepository();
+        final Completer<Either<Failure, CounterSettings>> stuck = repository
+            .holdNextRead();
+        final CounterCubit cubit = buildCubit(repository);
+
+        unawaited(cubit.increment());
+        // Let the first operation start its (never answered) settings read.
+        await Future<void>.delayed(Duration.zero);
+        cubit.reset();
+        // Not awaited: behind a stuck operation it would never complete; the
+        // timer below runs only after the new operation's microtasks.
+        unawaited(cubit.increment());
+        await Future<void>.delayed(Duration.zero);
+
+        expect(cubit.state, const CounterState(count: 1));
+        stuck.complete(defaults); // late answer of a dropped operation
+        await Future<void>.delayed(Duration.zero);
+        expect(cubit.state, const CounterState(count: 1));
+      },
+    );
+
+    test('an unexpected exception does not block the next operation', () async {
+      final FakeCounterRepository repository = FakeCounterRepository()
+        ..throwOnNextRead = StateError('storage exploded');
+      final CounterCubit cubit = buildCubit(repository);
+
+      await cubit.increment();
+      await cubit.increment();
+
+      expect(cubit.state, const CounterState(count: 1));
     });
 
     test('reset invalidates an earlier pending operation', () async {

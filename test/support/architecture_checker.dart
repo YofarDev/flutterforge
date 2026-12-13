@@ -1175,7 +1175,99 @@ class _RuleVisitor extends RecursiveAstVisitor<void> {
         ),
       );
     }
+    _checkCubitLifetime(node);
     super.visitMethodInvocation(node);
+  }
+
+  static const Set<String> _cubitRegistrationAllowlist = <String>{
+    'registerFactory',
+    'registerFactoryParam',
+    'registerFactoryAsync',
+    'registerFactoryParamAsync',
+  };
+
+  /// `cubit-lifetime`: a route Cubit/Bloc is closed with its route, so any
+  /// `GetIt.register*` other than the factory family would hand the next visit
+  /// a closed instance. An allowlist on purpose. Cubits declared under
+  /// [appStatePrefix] (app-wide state) may live for the whole app.
+  void _checkCubitLifetime(MethodInvocation node) {
+    final Element? element = node.methodName.element;
+    final String name = node.methodName.name;
+    if (element == null ||
+        !name.startsWith('register') ||
+        !_isGetItElement(element) ||
+        _cubitRegistrationAllowlist.contains(name)) {
+      return;
+    }
+    final InterfaceType? registered = _registeredType(node);
+    if (registered == null || !_isBlocBaseInterface(registered)) {
+      return;
+    }
+    if (_isDeclaredInAppState(registered.element)) {
+      return;
+    }
+    _run.violations.add(
+      ArchitectureViolation(
+        ruleId: 'cubit-lifetime',
+        path: _importer.path,
+        line: _line(node),
+        explanation:
+            "registers the Cubit/Bloc '${registered.getDisplayString()}' with "
+            "'$name' — Route Cubits are closed with their route: register "
+            'them with registerFactory so each route gets a fresh instance. '
+            'A Cubit that must live for the whole app belongs in '
+            '$appStatePrefix.',
+      ),
+    );
+  }
+
+  /// The registered type: the explicit or inferred type argument; failing
+  /// that, the static type of the instance argument or the return type of the
+  /// factory argument (futures unwrapped).
+  InterfaceType? _registeredType(MethodInvocation node) {
+    final List<DartType>? typeArguments = node.typeArgumentTypes;
+    if (typeArguments != null && typeArguments.isNotEmpty) {
+      final DartType first = typeArguments.first;
+      if (first is InterfaceType) {
+        return first;
+      }
+    }
+    for (final Object argument in node.argumentList.arguments) {
+      // Positional arguments are expressions; named ones are a separate node.
+      if (argument is! Expression) {
+        continue;
+      }
+      DartType? type = argument.staticType;
+      if (type is FunctionType) {
+        type = type.returnType;
+      }
+      if (type is InterfaceType &&
+          (type.isDartAsyncFuture || type.isDartAsyncFutureOr) &&
+          type.typeArguments.isNotEmpty) {
+        type = type.typeArguments.first;
+      }
+      return type is InterfaceType ? type : null;
+    }
+    return null;
+  }
+
+  bool _isBlocBaseInterface(InterfaceType type) {
+    if (_isBlocFamilyElement(type.element)) {
+      return true;
+    }
+    return type.allSupertypes.any(
+      (InterfaceType supertype) => _isBlocFamilyElement(supertype.element),
+    );
+  }
+
+  bool _isDeclaredInAppState(InterfaceElement element) {
+    final String identifier = element.library.identifier;
+    if (identifier.startsWith('package:')) {
+      return identifier.startsWith(
+        'package:${_run.packageName}/${appStatePrefix.substring('lib/'.length)}',
+      );
+    }
+    return _normalizePath(identifier).contains('/$appStatePrefix');
   }
 
   @override

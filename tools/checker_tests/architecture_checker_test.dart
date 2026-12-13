@@ -1012,6 +1012,131 @@ final Object alphaRegistration = registerAlphaFeature;
     });
   });
 
+  group('cubit-lifetime', () {
+    const String factoryLine =
+        '  getIt.registerFactory<AlphaCubit>(() => AlphaCubit(getIt<AlphaService>()));';
+
+    /// The base fixture with its AlphaCubit registration replaced by [body]
+    /// and [extraSources] added.
+    Map<String, String> withRegistration(
+      String body, {
+      Map<String, String> extraSources = const <String, String>{},
+      String extraImports = '',
+    }) {
+      final String locator = fixtureApp['lib/core/di/service_locator.dart']!;
+      expect(locator, contains(factoryLine));
+      return fixtureWith(<String, String>{
+        'lib/core/di/service_locator.dart': locator
+            .replaceFirst(factoryLine, body)
+            .replaceFirst(
+              "import 'package:get_it/get_it.dart';\n",
+              "import 'package:get_it/get_it.dart';\n$extraImports",
+            ),
+        ...extraSources,
+      });
+    }
+
+    const String alphaCubitArg = 'AlphaCubit(getIt<AlphaService>())';
+
+    test(
+      'rejected: registerLazySingleton of a Cubit with a type argument',
+      () async {
+        await expectViolation(
+          withRegistration(
+            '  getIt.registerLazySingleton<AlphaCubit>(() => $alphaCubitArg);',
+          ),
+          'cubit-lifetime',
+          'lazy singleton cubit',
+        );
+      },
+    );
+
+    test(
+      'rejected: registerSingleton(instance) without a type argument',
+      () async {
+        await expectViolation(
+          withRegistration('  getIt.registerSingleton($alphaCubitArg);'),
+          'cubit-lifetime',
+          'registerSingleton of a cubit instance',
+        );
+      },
+    );
+
+    test('rejected: registerLazySingleton inferred from the factory', () async {
+      await expectViolation(
+        withRegistration(
+          '  getIt.registerLazySingleton(() => $alphaCubitArg);',
+        ),
+        'cubit-lifetime',
+        'lazy singleton cubit, type inferred',
+      );
+    });
+
+    test('rejected: registerCachedFactory of a Cubit', () async {
+      await expectViolation(
+        withRegistration(
+          '  getIt.registerCachedFactory<AlphaCubit>(() => $alphaCubitArg);',
+        ),
+        'cubit-lifetime',
+        'cached factory cubit',
+      );
+    });
+
+    test('rejected: a Cubit behind a typedef', () async {
+      await expectViolation(
+        withRegistration(
+          '  getIt.registerLazySingleton<AlphaCubitRef>(() => $alphaCubitArg);',
+          extraImports: "import '../../features/alpha/presentation/bloc/alpha_cubit_ref.dart';\n",
+          extraSources: <String, String>{
+            'lib/features/alpha/presentation/bloc/alpha_cubit_ref.dart': '''
+import 'alpha_cubit.dart';
+
+typedef AlphaCubitRef = AlphaCubit;
+''',
+          },
+        ),
+        'cubit-lifetime',
+        'typedef cubit as lazy singleton',
+      );
+    });
+
+    test('accepted: registerFactory and registerFactoryParam', () async {
+      await expectClean(fixtureApp, 'registerFactory<AlphaCubit>');
+      await expectClean(
+        withRegistration(
+          '  getIt.registerFactoryParam<AlphaCubit, String, void>(\n'
+          '    (_, __) => $alphaCubitArg,\n'
+          '  );',
+        ),
+        'registerFactoryParam<AlphaCubit, ...>',
+      );
+    });
+
+    test('accepted: a lazy singleton that is not a Cubit', () async {
+      await expectClean(fixtureApp, 'lazy singleton of a service');
+    });
+
+    test('accepted: an app-wide Cubit declared under lib/app_state/', () async {
+      await expectClean(
+        withRegistration(
+          '  getIt.registerLazySingleton<SessionCubit>(SessionCubit.new);\n'
+          '  getIt.registerFactory<AlphaCubit>(() => $alphaCubitArg);',
+          extraImports: "import '../../app_state/session_cubit.dart';\n",
+          extraSources: <String, String>{
+            'lib/app_state/session_cubit.dart': '''
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class SessionCubit extends Cubit<int> {
+  SessionCubit() : super(0);
+}
+''',
+          },
+        ),
+        'app-wide cubit under lib/app_state/',
+      );
+    });
+  });
+
   group('composition and bootstrap', () {
     test('accepted: app.dart composing app-scoped providers with '
         'presentation imports', () async {

@@ -1726,6 +1726,12 @@ class TestShippedToolingAllowlist(unittest.TestCase):
             l10n_position = commands.index('run: flutter gen-l10n')
             verify_position = commands.index('run: bash scripts/fverify.sh')
             self.assertLess(l10n_position, verify_position)
+            # uv is installed before verification: without it the ARB gate
+            # cannot run (fverify fails on CI rather than skip it).
+            lines = text.splitlines()
+            uv_line = next(i for i, line in enumerate(lines) if "astral-sh/setup-uv@" in line)
+            verify_line = next(i for i, line in enumerate(lines) if "run: bash scripts/fverify.sh" in line)
+            self.assertLess(uv_line, verify_line)
             self.assertLess(gen_position, verify_position)
             # No references to the FlutterForge root harness.
             self.assertNotIn("verify_template", text)
@@ -1782,6 +1788,27 @@ class TestFverifyGate(unittest.TestCase):
             ],
         )
         self.assertNotIn("\x1b[", result.stdout + result.stderr)
+
+    def test_ci_without_uv_fails_the_arb_gate(self) -> None:
+        # Locally a missing uv only skips the ARB gate with a notice; on CI
+        # that skip would let unchecked translations pass.
+        with tempfile.TemporaryDirectory(prefix="forge_fverify_") as raw:
+            root = Path(raw).resolve()
+            app = make_fake_app(root)
+            (app / "test").mkdir()
+            (app / "l10n.yaml").write_text("arb-dir: lib/core/l10n\n")
+            env, _ = fake_tool_env(root)
+            env["PATH"] = os.pathsep.join([str(root / "fakebin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+            run = lambda **extra: subprocess.run(
+                [SYSTEM_BASH, str(REPO_ROOT / "scripts" / "fverify.sh")], cwd=str(app),
+                env={**env, **extra}, capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+            )
+            local = run()
+            self.assertEqual(local.returncode, 0, msg=fmt(local))
+            self.assertIn("ARB gate skipped", local.stdout)
+            ci = run(CI="true")
+            self.assertNotEqual(ci.returncode, 0, msg=fmt(ci))
+            self.assertIn("uv not found", ci.stdout + ci.stderr)
 
     def test_fix_prepares_then_runs_the_same_gate(self) -> None:
         result, calls = self._run(["--fix"])
@@ -2558,7 +2585,8 @@ class TestFwire(unittest.TestCase):
             ),
             "test/core/di/service_locator_test.dart": (
                 "import 'package:flutter_test/flutter_test.dart';\n\nvoid main() {\n"
-                "  test('x', () {\n    // fgen:resolve\n  });\n}\n"
+                "  test('x', () {\n    // fgen:resolve\n  });\n"
+                "  test('y', () {\n    // fgen:route-cubits\n  });\n}\n"
             ),
         }
         for rel, text in files.items():
@@ -2587,7 +2615,21 @@ class TestFwire(unittest.TestCase):
             di_test = (app / "test/core/di/service_locator_test.dart").read_text()
             self.assertIn("package:demo_app/features/shop_item/domain/repositories/shop_item_repository.dart", di_test)
             self.assertIn("isA<ShopItemRepository>()", di_test)
-            self.assertEqual(result.stdout.count("wired: "), 4)
+            self.assertIn("    expectFreshInstances<ShopItemCubit>();\n    // fgen:route-cubits", di_test)
+            self.assertIn("package:demo_app/features/shop_item/presentation/bloc/shop_item_cubit.dart", di_test)
+            self.assertEqual(result.stdout.count("wired: "), 5)
+
+    def test_optional_route_cubit_marker_is_never_required(self) -> None:
+        # Apps generated before the marker existed keep working with fgen.
+        with tempfile.TemporaryDirectory(prefix="forge_fwire_") as raw:
+            app = self._app(Path(raw).resolve())
+            di = app / "test/core/di/service_locator_test.dart"
+            di.write_text(di.read_text().replace("    // fgen:route-cubits\n", ""))
+            self.assertEqual(self._run("check", app).returncode, 0)
+            result = self._run("apply", app)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("expectFreshInstances<ShopItemCubit>();", result.stdout)
+            self.assertNotIn("expectFreshInstances", di.read_text())
 
     def test_missing_markers_print_manual_edits_and_exit_2(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge_fwire_") as raw:
@@ -3732,6 +3774,7 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
             ("lib/core/router/app_router.dart", "...mySecondFeatureRoutes(getIt),"),
             ("lib/core/router/route_constants.dart", "mySecondFeature = '/my_second_feature';"),
             ("test/core/di/service_locator_test.dart", "isA<MySecondFeatureRepository>()"),
+            ("test/core/di/service_locator_test.dart", "expectFreshInstances<MySecondFeatureCubit>();"),
         ):
             self.assertIn(needle, (self.app / wired).read_text(), msg=wired)
         self.assertTrue((self.app / f"{feature}/my_second_feature_module.dart").exists())
@@ -3851,6 +3894,67 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
         self._prepare_app(self.app)
         result = run_command(["bash", "scripts/fverify.sh"], cwd=self.app, timeout=SLOW_TIMEOUT)
         self.assertEqual(result.returncode, 0, msg=fmt(result))
+
+    def _expect_regression_caught(self, relative: str, mutate, test_path: str, needle: str) -> None:
+        """Applies [mutate] to [relative], asserts [test_path] fails mentioning
+        [needle], then restores the file."""
+        path = self.app / relative
+        original = path.read_text()
+        path.write_text(mutate(original))
+        try:
+            result = run_command(["bash", "scripts/ftest.sh", test_path], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertNotEqual(result.returncode, 0, msg=f"planted regression in {relative} went unnoticed" + fmt(result))
+            self.assertIn(needle, result.stdout + result.stderr)
+        finally:
+            path.write_text(original)
+
+    def test_33_planted_cubit_lifetime_regressions_are_caught(self) -> None:
+        """A singleton route cubit fails the architecture test; a factory that
+        hands out one shared instance fails the DI smoke test."""
+        module = "lib/features/my_second_feature/my_second_feature_module.dart"
+        self._expect_regression_caught(
+            module,
+            lambda text: text.replace("registerFactory<MySecondFeatureCubit>", "registerLazySingleton<MySecondFeatureCubit>"),
+            "test/architecture_test.dart",
+            "cubit-lifetime",
+        )
+        self._expect_regression_caught(
+            module,
+            lambda text: text.replace("() => MySecondFeatureCubit(", "() => _shared ??= MySecondFeatureCubit(")
+            + "\nMySecondFeatureCubit? _shared;\n",
+            "test/core/di/service_locator_test.dart",
+            "MySecondFeatureCubit",
+        )
+
+    def test_23_third_language_and_regional_variant_resolve(self) -> None:
+        """es and fr_CA: the delegates test holds for any added locale."""
+        l10n = self.app / "lib" / "core" / "l10n"
+        added = [l10n / "app_localizations_es.arb", l10n / "app_localizations_fr_CA.arb"]
+        generated = l10n / "generated"
+        generated_before = {p.name for p in generated.iterdir()}
+        english = (l10n / "app_localizations_en.arb").read_text()
+        added[0].write_text(english.replace('"@@locale": "en"', '"@@locale": "es"', 1))
+        added[1].write_text('{\n  "@@locale": "fr_CA"\n}\n')
+        try:
+            self.assertIn('"@@locale": "es"', added[0].read_text())
+            gen = run_command(["flutter", "gen-l10n"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(gen.returncode, 0, msg=fmt(gen))
+            result = run_command(
+                ["bash", "scripts/ftest.sh", "test/core/l10n/app_localization_delegates_test.dart"],
+                cwd=self.app, timeout=SLOW_TIMEOUT,
+            )
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+        finally:
+            # gen-l10n never deletes the outputs of a removed locale: drop the
+            # new generated files too, or later analysis sees a stale class.
+            for path in added:
+                path.unlink(missing_ok=True)
+            for path in generated.iterdir():
+                if path.name not in generated_before:
+                    path.unlink()
+            restored = run_command(["flutter", "gen-l10n"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(restored.returncode, 0, msg=fmt(restored))
+            self.assertEqual({p.name for p in generated.iterdir()}, generated_before)
 
     def test_40_fgen_rerun_preserves_edits_and_exits_nonzero(self) -> None:
         cubit = self.app / "lib/features/my_second_feature/presentation/bloc/my_second_feature_cubit.dart"

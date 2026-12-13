@@ -1,3 +1,4 @@
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_flutter_app/core/di/service_locator.dart';
 import 'package:my_flutter_app/features/counter/data/datasources/counter_local_datasource.dart';
@@ -29,21 +30,23 @@ void main() {
     // fgen:resolve
   });
 
-  // A lifetime contract, not plumbing: a singleton cubit would be reused
-  // (already closed) after its route was popped.
-  test('cubits resolve as factories (fresh instances per request)', () async {
+  // A lifetime contract, not plumbing: a shared cubit would come back already
+  // closed after its route was popped. The architecture test rejects
+  // singleton registrations; this catches a factory returning one instance.
+  test('route cubits resolve as fresh instances', () async {
     await setupServiceLocator();
 
-    final CounterCubit counterCubitFirst = getIt<CounterCubit>();
-    final CounterCubit counterCubitSecond = getIt<CounterCubit>();
-    final HomeCubit homeCubitFirst = getIt<HomeCubit>();
-    final HomeCubit homeCubitSecond = getIt<HomeCubit>();
-    addTearDown(counterCubitFirst.close);
-    addTearDown(counterCubitSecond.close);
-    addTearDown(homeCubitFirst.close);
-    addTearDown(homeCubitSecond.close);
-
-    expect(identical(counterCubitFirst, counterCubitSecond), isFalse);
-    expect(identical(homeCubitFirst, homeCubitSecond), isFalse);
+    expectFreshInstances<CounterCubit>();
+    expectFreshInstances<HomeCubit>();
+    // fgen:route-cubits
   });
+}
+
+/// Resolves [T] twice: each route must get its own instance.
+void expectFreshInstances<T extends BlocBase<Object?>>() {
+  final T first = getIt<T>();
+  final T second = getIt<T>();
+  addTearDown(first.close);
+  addTearDown(second.close);
+  expect(identical(first, second), isFalse, reason: '$T');
 }

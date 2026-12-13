@@ -6,11 +6,15 @@ import 'package:my_flutter_app/core/l10n/generated/app_localizations.dart';
 /// Every supported locale must resolve both material_ui's own strings and the
 /// app's. The generated `AppLocalizations.localizationsDelegates` fails this
 /// for non-English locales (deprecated flutter_localizations delegates).
+///
+/// No wording is hard-coded, so adding a language or a regional variant
+/// (es, fr_CA, ...) needs no change here.
 void main() {
   for (final Locale locale in AppLocalizations.supportedLocales) {
     testWidgets('material and app strings resolve in $locale', (
       WidgetTester tester,
     ) async {
+      late Locale resolved;
       late MaterialLocalizations material;
       late AppLocalizations app;
       await tester.pumpWidget(
@@ -20,6 +24,7 @@ void main() {
           supportedLocales: AppLocalizations.supportedLocales,
           home: Builder(
             builder: (BuildContext context) {
+              resolved = Localizations.localeOf(context);
               material = MaterialLocalizations.of(context);
               app = AppLocalizations.of(context);
               return const SizedBox.shrink();
@@ -28,11 +33,16 @@ void main() {
         ),
       );
 
-      expect(app.localeName, locale.languageCode);
-      expect(
-        material.cancelButtonLabel,
-        locale.languageCode == 'fr' ? 'Annuler' : 'Cancel',
-      );
+      // The app resolved the requested locale, script and region included...
+      expect(resolved, locale);
+      // ...its own resources are that locale's...
+      expect(app.localeName, locale.toString());
+      // ...and material_ui reads its table for that locale, not an English
+      // fallback.
+      final MaterialLocalizations expected = await GlobalMaterialLocalizations
+          .delegate
+          .load(locale);
+      expect(material.cancelButtonLabel, expected.cancelButtonLabel);
     });
   }
 }
