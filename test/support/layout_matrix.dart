@@ -219,7 +219,12 @@ Future<void> loadAppFonts() => _fontsLoading ??= _loadAppFonts();
 
 Future<void> _loadAppFonts() async {
   TestWidgetsFlutterBinding.ensureInitialized();
-  final String manifest = await rootBundle.loadString('FontManifest.json');
+  final String manifest;
+  try {
+    manifest = await rootBundle.loadString('FontManifest.json');
+  } on FlutterError {
+    return; // No bundled fonts: the font check then names the theme's font.
+  }
   final List<dynamic> families = json.decode(manifest) as List<dynamic>;
   for (final dynamic entry in families) {
     final Map<String, dynamic> family = entry as Map<String, dynamic>;
