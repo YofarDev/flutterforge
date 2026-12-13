@@ -1791,6 +1791,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "fmap.sh",
         "fcodegen.sh",
         "fout.sh",
+        "flayout.sh",
         "ftest.sh",
         "fqueue.sh",
         "fguard.sh",
@@ -1799,6 +1800,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "farb.py",
         "fclean.py",
         "fdeps.py",
+        "flayout.py",
         "render_feature.py",
         "fwire.py",
         "feature_templates",
@@ -4205,6 +4207,119 @@ class TestSkillDrift(unittest.TestCase):
                 compile_blocks(root)
 
 
+class TestFlayoutSummary(unittest.TestCase):
+    """flayout.py on canned `flutter test --file-reporter json:` reports."""
+
+    SCRIPT = str(REPO_ROOT / "scripts" / "flayout.py")
+
+    @staticmethod
+    def events(tests: list[dict]) -> str:
+        """Builds a report: tests are dicts name/result/print/error/load."""
+        lines = [{"type": "suite", "suite": {"id": 0, "path": "/app/test/features/home/home_layout_test.dart"}}]
+        for index, spec in enumerate(tests, start=1):
+            lines.append(
+                {"type": "testStart", "test": {"id": index, "name": spec["name"], "suiteID": 0}}
+            )
+            if "print" in spec:
+                lines.append({"type": "print", "testID": index, "messageType": "print", "message": spec["print"]})
+            if "error" in spec:
+                lines.append({"type": "error", "testID": index, "error": spec["error"], "stackTrace": "", "isFailure": False})
+            lines.append(
+                {"type": "testDone", "testID": index, "result": spec.get("result", "success"), "hidden": False, "skipped": False}
+            )
+        lines.append({"type": "done", "success": True})
+        return "\n".join(json.dumps(line) for line in lines) + "\n"
+
+    def summarize(self, tests: list[dict]):
+        with tempfile.TemporaryDirectory(prefix="forge-flayout-") as raw:
+            report = Path(raw) / "report.json"
+            report.write_text(self.events(tests))
+            return run_command(
+                ["uv", "run", "--no-project", self.SCRIPT, str(report), "--log", "LOGPATH"], cwd=Path(raw)
+            )
+
+    def test_pass(self) -> None:
+        result = self.summarize(
+            [
+                {"name": "loading /app/test/features/home/home_layout_test.dart"},
+                {"name": "HomeScreen [320x568 en x1.0]"},
+                {"name": "HomeScreen [390x844 fr x1.0]"},
+            ]
+        )
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertIn("Layout checks: 2 passed", result.stdout)
+        self.assertNotIn("FAIL", result.stdout)
+
+    def test_overflow_failure(self) -> None:
+        printed = (
+            "══╡ EXCEPTION CAUGHT BY RENDERING LIBRARY ╞═══\n"
+            "The following assertion was thrown during layout:\n"
+            "A RenderFlex overflowed by 20 pixels on the right.\n\nThe relevant error-causing widget was:\n  Row\n"
+        )
+        result = self.summarize(
+            [
+                {"name": "HomeScreen [390x844 fr x1.0]"},
+                {
+                    "name": "HomeScreen [320x568 en x1.0]",
+                    "result": "error",
+                    "print": printed,
+                    "error": "Test failed. See exception logs above.\nThe test description was: x",
+                },
+                {
+                    "name": "HomeScreen [390x844 en x1.0 rtl*]",
+                    "result": "error",
+                    "print": printed.replace("20", "6"),
+                    "error": "Test failed. See exception logs above.",
+                },
+            ]
+        )
+        self.assertEqual(result.returncode, 1, msg=fmt(result))
+        self.assertIn("Layout checks: 1 passed, 2 failed", result.stdout)
+        self.assertIn("FAIL HomeScreen", result.stdout)
+        self.assertIn("320x568 / en / x1.0", result.stdout)
+        self.assertIn("390x844 / en / x1.0 / rtl*", result.stdout)
+        self.assertIn("RenderFlex overflowed by 20 pixels on the right", result.stdout)
+        self.assertIn("Log: LOGPATH", result.stdout)
+
+    def test_compile_error_is_reported_once_with_next(self) -> None:
+        text = (
+            "Failed to load \"/app/test/features/home/home_layout_test.dart\": Compilation failed for "
+            "testPath=/app/test/features/home/home_layout_test.dart: "
+            "test/features/home/home_layout_test.dart:20:3: Error: Method not found: 'testLayoutX'."
+        )
+        result = self.summarize(
+            [
+                {"name": "loading /app/test/features/home/home_layout_test.dart", "result": "error", "error": text},
+                {"name": "loading /app/test/features/home/other_layout_test.dart", "result": "error", "error": text},
+            ]
+        )
+        self.assertEqual(result.returncode, 1, msg=fmt(result))
+        self.assertIn("did not compile", result.stdout)
+        self.assertEqual(result.stdout.count("Method not found"), 1)
+        self.assertIn("Next:", result.stdout)
+
+    def test_non_overflow_failure_shows_its_message(self) -> None:
+        printed = (
+            "══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞═══\n"
+            "The following TestFailure was thrown running a test:\n"
+            "layout tests would measure with the test font: the theme's font 'X' is not bundled. Set\n"
+            "ThemeData.fontFamily to a bundled family.\n\nWhen the exception was thrown, this was the stack:\n"
+        )
+        result = self.summarize(
+            [
+                {
+                    "name": "HomeScreen [320x568 en x1.0]",
+                    "result": "error",
+                    "print": printed,
+                    "error": "Test failed. See exception logs above.",
+                }
+            ]
+        )
+        self.assertEqual(result.returncode, 1, msg=fmt(result))
+        self.assertIn("font 'X' is not bundled. Set ThemeData.fontFamily to a bundled family.", result.stdout)
+        self.assertNotIn("Test failed", result.stdout)
+
+
 class TestGeneratedAppEndToEnd(unittest.TestCase):
     """Real subprocess smoke test: the whole generator workflow with Flutter."""
 
@@ -4833,6 +4948,53 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
         self._prepare_app(self.app)
         result = run_command(["bash", "scripts/fverify.sh"], cwd=self.app, timeout=SLOW_TIMEOUT)
         self.assertEqual(result.returncode, 0, msg=fmt(result))
+
+    # -- Layout tests (step 5): Home layout test, planted overflow, font check ---
+
+    def test_52_flayout_home_green_overflow_and_font_check(self) -> None:
+        home = self.app / "lib/features/home/presentation/screens/home_screen.dart"
+        theme = self.app / "lib/core/theme/app_theme.dart"
+        original_home = home.read_text()
+        original_theme = theme.read_text()
+        try:
+            green = run_command(["bash", "scripts/flayout.sh"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(green.returncode, 0, msg=fmt(green))
+            self.assertIn("Layout checks:", green.stdout)
+            self.assertIn("passed", green.stdout)
+            self.assertNotIn("failed", green.stdout)
+            scoped = run_command(
+                ["bash", "scripts/ftest.sh", "test/features/home/home_layout_test.dart"],
+                cwd=self.app,
+                timeout=SLOW_TIMEOUT,
+            )
+            self.assertEqual(scoped.returncode, 0, msg=fmt(scoped))
+
+            # A Row that overflows at 320 px (the compact profile only).
+            self.assertIn("const SizedBox(height: 16),", original_home)
+            home.write_text(
+                original_home.replace(
+                    "const SizedBox(height: 16),",
+                    "const Row(children: <Widget>[SizedBox(width: 340, height: 10)]),",
+                    1,
+                )
+            )
+            planted = run_command(["bash", "scripts/flayout.sh"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(planted.returncode, 1, msg=fmt(planted))
+            self.assertIn("FAIL", planted.stdout)
+            self.assertIn("320x568", planted.stdout)
+            self.assertIn("overflowed by", planted.stdout)
+            home.write_text(original_home)
+
+            # A theme font that is not bundled.
+            self.assertIn("_fontFamily = 'Inter'", original_theme)
+            theme.write_text(original_theme.replace("_fontFamily = 'Inter'", "_fontFamily = 'NotBundled'"))
+            font = run_command(["bash", "scripts/flayout.sh"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(font.returncode, 1, msg=fmt(font))
+            self.assertIn("is not bundled", font.stdout)
+            self.assertIn("fontCheck: false", font.stdout)
+        finally:
+            home.write_text(original_home)
+            theme.write_text(original_theme)
 
     # -- Full-workflow step 5: counter removal on an otherwise-fresh app --------
 

@@ -171,6 +171,7 @@ const List<String> shippedScripts = <String>[
   'scripts/fmap.sh',
   'scripts/fcodegen.sh',
   'scripts/fout.sh',
+  'scripts/flayout.sh',
   'scripts/sync_skills.sh',
 ];
 
@@ -180,6 +181,7 @@ const List<String> shippedScriptAssets = <String>[
   'scripts/farb.py',
   'scripts/fclean.py',
   'scripts/fdeps.py',
+  'scripts/flayout.py',
   'scripts/internal/git_changes.py',
   'scripts/internal/icu.py',
   'scripts/internal/arb.py',
