@@ -1258,6 +1258,116 @@ class TestFstrInsertion(unittest.TestCase):
             self.assertIn("not a JSON object", result.stderr)
             self._assert_arbs_unchanged(app, before)
 
+    # --- ICU comparison and --update -------------------------------------
+
+    PLURAL_FR = "{number, plural, one{Un article} other{Plusieurs articles}}"
+    PLURAL_EN = "{count, plural, one{One item} other{Many items}}"
+
+    def _run_fstr_args(self, app: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "fstr.sh"), *args, str(app)],
+            cwd=str(app), env=env, capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+        )
+
+    def _make_plural_app(self, parent: Path) -> Path:
+        app = self._make_app(parent)
+        l10n = app / "lib" / "core" / "l10n"
+        for lang, text in (("en", self.PLURAL_EN.replace("count", "n")), ("fr", self.PLURAL_FR.replace("number", "n"))):
+            path = l10n / f"app_localizations_{lang}.arb"
+            data = json.loads(path.read_text())
+            data["items"] = text
+            data["@items"] = {"placeholders": {"n": {"type": "int"}}}
+            data["tail"] = "Fin" if lang == "fr" else "End"
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        (l10n / "app_localizations_de.arb").write_text('{"@@locale": "de"}\n')
+        (l10n / "app_localizations_es.arb").write_text('{"@@locale": "es"}\n')
+        return app
+
+    def test_plural_argument_name_mismatch_is_refused_on_add_and_update(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fstr_") as raw:
+            app = self._make_plural_app(Path(raw).resolve())
+            env, _ = fake_tool_env(app)
+            before = self._arb_snapshot(app)
+            result = self._run_fstr(app, "fresh", self.PLURAL_FR, self.PLURAL_EN, env=env)
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("mismatch", result.stderr)
+            result = self._run_fstr_args(app, "--update", "items", self.PLURAL_FR, self.PLURAL_EN, env=env)
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("mismatch", result.stderr)
+            self._assert_arbs_unchanged(app, before)
+
+    def test_unparsable_message_is_refused_on_add(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fstr_") as raw:
+            app = self._make_app(Path(raw).resolve())
+            env, log = fake_tool_env(app)
+            before = self._arb_snapshot(app)
+            result = self._run_fstr(app, "broken", "Bonjour {name", "Hello {name", env=env)
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("not a valid ICU message", result.stderr)
+            self._assert_arbs_unchanged(app, before)
+
+    def test_update_changes_value_keeps_position_metadata_and_other_locales(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fstr_") as raw:
+            app = self._make_plural_app(Path(raw).resolve())
+            l10n = app / "lib/core/l10n"
+            de_before = (l10n / "app_localizations_de.arb").read_bytes()
+            env, log = fake_tool_env(app)
+            result = self._run_fstr_args(
+                app, "--update", "items",
+                "{n, plural, one{Un objet} other{Des objets}}",
+                "{n, plural, one{One thing} other{Many things}}", env=env)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("FSTR ok updated=1 other_locales_unchanged=2", result.stdout)
+            self.assertIn("farb.sh diff", result.stdout)
+            en = json.loads((l10n / "app_localizations_en.arb").read_text())
+            fr = json.loads((l10n / "app_localizations_fr.arb").read_text())
+            self.assertEqual(en["items"], "{n, plural, one{One thing} other{Many things}}")
+            self.assertIn("Un objet", fr["items"])
+            self.assertEqual(en["@items"], {"placeholders": {"n": {"type": "int"}}})
+            self.assertEqual(list(en), ["@@locale", "hello", "@hello", "farewell", "items", "@items", "tail"])
+            self.assertEqual((l10n / "app_localizations_de.arb").read_bytes(), de_before)
+            self.assertEqual(len([c for c in read_invocations(log) if "gen-l10n" in c]), 1)
+
+    def test_update_of_unknown_key_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fstr_") as raw:
+            app = self._make_app(Path(raw).resolve())
+            env, _ = fake_tool_env(app)
+            before = self._arb_snapshot(app)
+            result = self._run_fstr_args(app, "--update", "hello", "Salut", "Hi", "ghost", "Fantôme", "Ghost", env=env)
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("add it with ./scripts/fstr.sh ghost", result.stderr)
+            self._assert_arbs_unchanged(app, before)
+
+    def test_update_against_placeholder_metadata_mismatch_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fstr_") as raw:
+            app = self._make_plural_app(Path(raw).resolve())
+            env, _ = fake_tool_env(app)
+            before = self._arb_snapshot(app)
+            result = self._run_fstr_args(
+                app, "--update", "items",
+                "{total, plural, one{Un} other{Des}}", "{total, plural, one{One} other{Many}}", env=env)
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("@items.placeholders", result.stderr)
+            self._assert_arbs_unchanged(app, before)
+
+    def test_update_with_gen_l10n_failure_restores_both_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fstr_") as raw:
+            app = self._make_app(Path(raw).resolve())
+            env, _ = fake_tool_env(app, flutter_fail=True)
+            before = self._arb_snapshot(app)
+            result = self._run_fstr_args(app, "--update", "hello", "Salut", "Hi", env=env)
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self._assert_arbs_unchanged(app, before)
+
+    def test_key_named_update_can_still_be_added(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fstr_") as raw:
+            app = self._make_app(Path(raw).resolve())
+            env, _ = fake_tool_env(app)
+            result = self._run_fstr(app, "update", "Mettre à jour", "Update", env=env)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            en = json.loads((app / "lib/core/l10n/app_localizations_en.arb").read_text())
+            self.assertEqual(en["update"], "Update")
+
 
 class TestFimpPreviewFirst(unittest.TestCase):
     """fimp.sh contract: preview by default, --apply repairs and verifies.
