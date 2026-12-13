@@ -54,3 +54,50 @@ def test_table_one_row_per_task():
 
 def test_results_filename():
     assert run.results_filename("2026-12-13", "abcdef1234", "sonnet") == "2026-12-13-abcdef1-sonnet.json"
+
+
+def test_results_filename_second_run():
+    assert run.results_filename("2026-12-13", "abcdef1234", "zcode-fast", 2) == "2026-12-13-abcdef1-zcode-fast-run2.json"
+
+
+def test_free_results_path_skips_existing(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "RESULTS_DIR", tmp_path)
+    (tmp_path / run.results_filename("2026-12-13", "abcdef1", "m")).write_text("{}")
+    assert run.free_results_path("2026-12-13", "abcdef1", "m").name.endswith("-m-run2.json")
+
+
+def test_zcode_parse_ok():
+    r = run.parse_zcode_run(0, '{"outcome":"done"}', json.dumps({"totalTokens": 142472, "phase": "exited"}))
+    assert r["total_tokens"] == 142472 and r["engine_error"] is None
+    assert run.total_tokens(r) == 142472
+
+
+def test_zcode_parse_pending_and_timeout():
+    r = run.parse_zcode_run(5, "approval: Bash rm -rf /x", json.dumps({"totalTokens": 900}), denied=2)
+    assert r["total_tokens"] == 900 and r["engine_error"].startswith("still pending")
+    assert r["denied_requests"] == 2
+    ok = run.parse_zcode_run(0, "", json.dumps({"totalTokens": 5}), denied=1)
+    assert ok["engine_error"] is None and ok["denied_requests"] == 1
+    assert run.parse_zcode_run(3, "", "{}")["engine_error"].startswith("timeout")
+
+
+def test_zcode_parse_bad_status():
+    r = run.parse_zcode_run(0, "", "not json")
+    assert r["total_tokens"] == 0 and "unparseable status" in r["engine_error"]
+
+
+def test_total_tokens_sums_claude_parts():
+    row = {**run.empty_usage(), "input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 3,
+           "cache_creation_tokens": 4}
+    assert run.total_tokens(row) == 10
+
+
+def test_zcode_engine_refuses_dir_outside_its_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "zcode_bin", lambda: "/bin/false")
+    r = run.ZcodeEngine("fast").run("x", tmp_path, 10)
+    assert "zcode needs the app under" in r["engine_error"]
+    assert not (tmp_path / run.ZCODE_TASK_FILE).exists()
+
+
+def test_default_model_per_engine():
+    assert run.DEFAULT_MODEL == {"claude": "sonnet", "zcode": "fast"}

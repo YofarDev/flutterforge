@@ -20,9 +20,19 @@ uv run --no-project tools/agent_bench/run.py --dry-run --tasks 01_static_help,05
 uv run --no-project tools/agent_bench/run.py --rev <sha> --model sonnet
 ```
 
-Options: `--tasks`, `--model`, `--permission-mode`, `--allowed-tools`,
+Options: `--tasks`, `--engine`, `--model`, `--permission-mode`, `--allowed-tools`,
 `--timeout-min`, `--work-dir` (or `AGENT_BENCH_DIR`), `--keep`, `--yes`.
-Results go to `results/<date>-<shortrev>-<model>.json` (dry runs print only).
+Results go to `results/<date>-<shortrev>-<model>.json`, then `-run2`, `-run3`
+for repeats (dry runs print only).
+
+`--engine zcode` runs GLM through the local `zcode-executor` CLI (Z.AI coding
+plan; `--model fast`, the default, or `strong`). zcode only works under
+`~/.zcode-executor/worktrees` (real path, symlinks are refused), so the work
+dir defaults to a temporary folder there. zcode reports a single token total
+(the `total` column), no split and no cost. A pending approval cannot be
+answered unattended: that turn is cancelled and recorded as an engine error.
+Results are named `<date>-<shortrev>-zcode-<tier>.json`. Compare runs of the
+same engine only.
 
 ## Cost warning
 
