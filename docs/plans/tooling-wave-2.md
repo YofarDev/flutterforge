@@ -54,6 +54,12 @@ What the session logs (`~/.zcode-executor/runs/<id>/events.jsonl`) show:
   A larger tool catalogue makes GLM flash over-verify. Follow-up: say in
   `AGENTS.md` that the advisory scans are for when their question comes up,
   and that `fverify --fix` once at the end is the gate. Then measure 02 again.
+  Done in `3d43283`. The re-measure was inconclusive: both runs hit the GLM
+  rate limit before their final `fverify`, after 3.92M and 3.48M tokens
+  (34.7 and 29.3 min). Run 1 passed acceptance but not fverify; run 2's
+  invoice tests failed. Tool use did shrink: no `fgen --check`, `fl10n`,
+  `fcheck` or extra `fverify`, and one `flayout`. Run 02 again when the GLM
+  quota allows.
 - **04**: neither side is meaningful. The app-localization skill hands the
   translation to a background translator agent, and a single headless zcode
   turn ends while it waits ("waiting on the translator agent"). The task needs
