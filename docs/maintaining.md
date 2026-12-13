@@ -57,6 +57,33 @@ waits for the same queue as `ftest.sh`/`fverify.sh` and runs niced; every other
 flutter command passes straight through. `--check` reports status, `--remove`
 uninstalls.
 
+**Shipped tooling list.** Shell entry points (`shippedScripts`): `fverify`, `ftest`,
+`fqueue`, `fguard`, `fgen`, `fstr`, `fl10n`, `farb`, `fanal`, `fimp`, `fdead`,
+`fcheck`, `fclean`, `fmap`, `fcodegen`, `fout`, `flayout`, `sync_skills`.
+Assets (`shippedScriptAssets`): the Python helpers (`fimp.py`, `farb.py`,
+`fclean.py`, `fdeps.py`, `flayout.py`, `render_feature.py`, `fwire.py`),
+`fdart.dart`, `scripts/internal/*` and the `feature_templates/` files. Adding a
+tool means adding its files to those two lists, in the same commit.
+
+**`scripts/internal/`: shared tool code.** A module goes there when a second
+tool needs it (`git_changes.py` for `fdeps`, `farb diff` and `fl10n --changed`;
+`icu.py` and `arb.py` for `farb` and `fstr`; `rename.py` and `fdart_run.py` for
+`fstr --rename`, `fmap --api` and `fgen --check`; `feature_check.py`;
+`fgen_batch.py` for `fgen --batch`). It is extracted at that second use, not
+before: a helper with one user stays in that tool. These are libraries, not
+entry points: the shell scripts call them; nobody runs them by hand. They ship
+to apps (see the list above).
+
+**`fdart.dart`: the one tool that needs the analyzer.** Subcommands
+`l10n-refs`, `api` and `feature-check` (stdout is the result, diagnostics go to
+stderr; exit 0 ok, 1 failed, 2 unknown name, 64 usage). It needs
+`package:analyzer`, a direct dev dependency of generated apps, and runs from a
+kernel snapshot in `.dart_tool/flutterforge/fdart.dill`, rebuilt when
+`fdart.dart`, `pubspec.lock` or the Dart SDK change; `internal/fdart_run.py`
+is the shared launcher (it drops a snapshot another SDK cannot load). A tool
+that needs the analyzer's facts adds a subcommand here instead of parsing Dart
+with regular expressions.
+
 `fimp` supports static library-header URI tokens, relative imports in both
 source trees and conditional branches. It preserves comments and reports
 unsupported forms without editing them. Preview remains advisory; `--apply`

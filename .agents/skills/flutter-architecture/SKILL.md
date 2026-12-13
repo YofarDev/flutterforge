@@ -159,11 +159,16 @@ How much structure a screen gets:
 
 1. New feature → `./scripts/fgen.sh` (lean by default; `--with-dto` only for a
    real transport schema, `--with-service` only for real shared rules — a
-   forwarding service must grow logic or be deleted).
+   forwarding service must grow logic or be deleted). Several features in one
+   task: `./scripts/fgen.sh --batch features.yaml` (`features:` items with
+   `name`, `screen_only`, `service`, `dto`) wires and generates once. Batch
+   only the features this task implements; nothing is rolled back after
+   publication, so after a failure run `./scripts/fgen.sh --check`.
 2. Design the state first; define the repository interface before the impl.
    New user-facing strings: `./scripts/fstr.sh key "French" "English"`.
-3. Run codegen after touching freezed/JSON classes:
-   `dart run build_runner build --delete-conflicting-outputs`.
+3. Run codegen after touching freezed/JSON classes or ARB files:
+   `./scripts/fcodegen.sh` (`--models`, `--l10n`; one summary line, the log
+   path on failure).
 4. Another feature's data needed? Import its barrel; if the barrel lacks it,
    export the domain contract there — never reach into `data/`/`presentation/`.
 5. Split a file when it has more than one reason to change, not by line count.
@@ -176,12 +181,15 @@ How much structure a screen gets:
    names such as item or data); comments explain non-obvious decisions, not operations; each test
    protects a behaviour that could regress; scaffold leftovers are deleted;
    and a real path through the app reaches the new screen.
-8. `./scripts/fverify.sh --fix`; keep `test/architecture_test.dart` green.
+8. After a refactor that touches wiring (modules, DI, router, route constants,
+   renamed or moved files): `./scripts/fgen.sh --check` (every feature; `✗`
+   fails, `!` is a warning). Then `./scripts/fverify.sh --fix`; keep `test/architecture_test.dart` green.
 
 ## Changing existing code
 
 Orient with `./scripts/fmap.sh` (one line per feature: routes, wiring,
-layers, barrel dependencies) before opening files.
+layers, barrel dependencies) before opening files; `./scripts/fmap.sh <feature>
+--api` prints a feature's public contracts instead of reading its barrel and files.
 Apply these rules to the code you touch; don't migrate neighbouring code that
 works. Name the violations you saw but left. A migration across several
 features is a plan, not a side effect: hand it to flutter-audit.

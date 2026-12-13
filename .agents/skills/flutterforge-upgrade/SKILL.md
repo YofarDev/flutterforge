@@ -92,10 +92,11 @@ folder (JSON). Add the app's other folders to its `generate_for` lists rather
 than moving code. Then:
 
 ```bash
-flutter pub get
-flutter gen-l10n
-dart run build_runner build --delete-conflicting-outputs
+./scripts/fcodegen.sh   # pub get, gen-l10n, build_runner; needs fcodegen.sh and fout.sh
 ```
+
+(An app that kept its own scripts and lacks `fcodegen.sh` runs `flutter pub get`,
+`flutter gen-l10n` and `dart run build_runner build --delete-conflicting-outputs`.)
 
 ## 4. Verify
 
@@ -166,6 +167,17 @@ apply what fits, smallest change first, re-running `fverify` after each:
   kept its own `fverify.sh`, port the `fguard.sh` `install`, `fingerprint` and
   `record` calls. If it already has a pre-commit hook, offer to add
   `bash scripts/fguard.sh check` to it.
+- **Tooling wave 2 files**: newer templates ship `scripts/fcodegen.sh` and
+  `fout.sh`, `flayout.sh` and `flayout.py`, `fdart.dart` and `scripts/internal/`
+  (shared Python modules: `git_changes.py`, `icu.py`, `arb.py`, `rename.py`,
+  `fdart_run.py`, `feature_check.py`, and `fgen_batch.py` once `fgen --batch`
+  is in), plus `test/support/layout_matrix.dart` and the Inter font. They go
+  together: `fstr`, `farb`, `fl10n`, `fgen` and `fmap` import `internal/` and
+  call `fcodegen.sh`, so take the tools as a set, or none. `fdart.dart` needs
+  `package:analyzer` as a direct dev dependency (`flutter pub add --dev
+  analyzer` if the app lacks it). `layout_matrix.dart` imports the app's
+  localization and theme files: adapt its imports, or skip it and
+  `flayout.sh`. Then `./scripts/fgen.sh --check` shows what wiring a feature is missing.
 - **One-command gate**: use `./scripts/fverify.sh --fix` instead of separate
   `dart fix` / `dart format` / `fverify` calls in any app docs or CI notes.
 
