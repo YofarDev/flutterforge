@@ -1,0 +1,331 @@
+// fdart: the one FlutterForge tool that needs the Dart analyzer.
+//
+// Run it from an app root, with `package:analyzer` (a direct dev dependency of
+// every generated app):
+//
+//   dart run scripts/fdart.dart <command> [arguments]
+//
+// Commands:
+//   l10n-refs <key> --json   Every Dart reference to the localization key
+//                            <key>, resolved by the analyzer (used by
+//                            `fstr.sh --rename`).
+//
+// Other commands (`api`, `feature-check`) are added by later steps and reuse
+// the helpers below: find the app root, read the package name and l10n.yaml,
+// open an AnalysisContextCollection.
+//
+// stdout carries only the command's result (JSON with --json); diagnostics go
+// to stderr. Exit codes: 0 ok, 1 the command failed, 64 usage error.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:analyzer/dart/analysis/analysis_context.dart';
+import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
+import 'package:analyzer/dart/analysis/results.dart';
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/visitor.dart';
+import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/dart/element/type.dart';
+import 'package:analyzer/source/line_info.dart';
+import 'package:path/path.dart' as p;
+
+const String _usage = '''
+Usage: dart run scripts/fdart.dart <command> [arguments]
+
+Commands:
+  l10n-refs <key> --json   resolved references to a localization key
+''';
+
+Future<void> main(List<String> args) async {
+  exitCode = await _run(args);
+}
+
+Future<int> _run(List<String> args) async {
+  if (args.isEmpty || args.first == '--help' || args.first == '-h') {
+    stderr.write(_usage);
+    return args.isEmpty ? 64 : 0;
+  }
+  try {
+    switch (args.first) {
+      case 'l10n-refs':
+        return await _l10nRefs(args.sublist(1));
+      default:
+        stderr.writeln('fdart: unknown command "${args.first}"');
+        stderr.write(_usage);
+        return 64;
+    }
+  } on FdartException catch (e) {
+    stderr.writeln('fdart: ${e.message}');
+    return 1;
+  }
+}
+
+class FdartException implements Exception {
+  FdartException(this.message);
+  final String message;
+}
+
+// --- Shared helpers -----------------------------------------------------------
+
+/// An app: its root folder and Dart package name.
+class AppContext {
+  AppContext._(this.root, this.packageName);
+
+  final String root;
+  final String packageName;
+
+  /// Finds the app root by walking up from [from] to the first `pubspec.yaml`.
+  factory AppContext.discover([String? from]) {
+    Directory dir = Directory(p.normalize(p.absolute(from ?? '.')));
+    while (true) {
+      final File pubspec = File(p.join(dir.path, 'pubspec.yaml'));
+      if (pubspec.existsSync()) {
+        final RegExpMatch? name = RegExp(
+          r'^name:\s*([A-Za-z0-9_]+)\s*$',
+          multiLine: true,
+        ).firstMatch(pubspec.readAsStringSync());
+        if (name == null) {
+          throw FdartException('${pubspec.path} has no "name:".');
+        }
+        return AppContext._(dir.path, name.group(1)!);
+      }
+      if (dir.parent.path == dir.path) {
+        throw FdartException('No pubspec.yaml above ${p.absolute(from ?? '.')}.');
+      }
+      dir = dir.parent;
+    }
+  }
+
+  String path(String relative) => p.normalize(p.join(root, relative));
+
+  /// Opens an analysis context over the given folders (relative to the root).
+  AnalysisContextCollection openCollection(List<String> folders) {
+    if (!File(path('.dart_tool/package_config.json')).existsSync()) {
+      throw FdartException('.dart_tool/package_config.json is missing: run `flutter pub get`.');
+    }
+    return AnalysisContextCollection(
+      includedPaths: <String>[
+        for (final String folder in folders)
+          if (Directory(path(folder)).existsSync()) path(folder),
+      ],
+    );
+  }
+}
+
+/// The top-level `key: value` pairs of `l10n.yaml` (no nesting there).
+Map<String, String> readL10nYaml(String root) {
+  final File file = File(p.join(root, 'l10n.yaml'));
+  final Map<String, String> out = <String, String>{};
+  if (!file.existsSync()) return out;
+  for (final String line in file.readAsLinesSync()) {
+    final RegExpMatch? m = RegExp(r'^([A-Za-z0-9_-]+):\s*(.*)$').firstMatch(line);
+    if (m == null) continue;
+    String value = m.group(2)!.trim();
+    if (value.startsWith('"') || value.startsWith("'")) {
+      final String quote = value[0];
+      final int end = value.indexOf(quote, 1);
+      value = end > 0 ? value.substring(1, end) : value.substring(1);
+    } else {
+      final int hash = value.indexOf(' #');
+      if (hash >= 0) value = value.substring(0, hash).trim();
+    }
+    out[m.group(1)!] = value;
+  }
+  return out;
+}
+
+Map<String, Object?> _location(ResolvedUnitResult unit, String root, int offset) {
+  final CharacterLocation location = unit.lineInfo.getLocation(offset);
+  return <String, Object?>{
+    'file': p.relative(unit.path, from: root).replaceAll(r'\', '/'),
+    'offset': offset,
+    'line': location.lineNumber,
+    'col': location.columnNumber,
+  };
+}
+
+// --- l10n-refs ----------------------------------------------------------------
+
+Future<int> _l10nRefs(List<String> args) async {
+  final List<String> positional = args.where((String a) => !a.startsWith('--')).toList();
+  if (positional.length != 1) {
+    stderr.writeln('fdart: l10n-refs takes exactly one key.');
+    return 64;
+  }
+  final String key = positional.single;
+  final AppContext app = AppContext.discover();
+  final Map<String, String> l10n = readL10nYaml(app.root);
+
+  // The target class is identified by its library URI and its name, both from
+  // l10n.yaml. A class with the same name in another library never matches.
+  final String outputDir = l10n['output-dir'] ?? l10n['arb-dir'] ?? 'lib/l10n';
+  final String outputFile = l10n['output-localization-file'] ?? 'app_localizations.dart';
+  final String outputClass = l10n['output-class'] ?? 'AppLocalizations';
+  final String generatedPath = app.path(p.join(outputDir, outputFile));
+  final String generatedDir = app.path(outputDir);
+  final String libPrefix = '${app.path('lib')}${p.separator}';
+  final String targetUri = generatedPath.startsWith(libPrefix)
+      ? 'package:${app.packageName}/${p.relative(generatedPath, from: app.path('lib')).replaceAll(r'\', '/')}'
+      : Uri.file(generatedPath).toString();
+  if (!File(generatedPath).existsSync()) {
+    throw FdartException(
+      '${p.relative(generatedPath, from: app.root)} does not exist: run `flutter gen-l10n`.',
+    );
+  }
+
+  final AnalysisContextCollection collection = app.openCollection(<String>['lib', 'test']);
+  try {
+    final _TargetMatcher matcher = _TargetMatcher(targetUri, outputClass);
+    final List<Map<String, Object?>> edits = <Map<String, Object?>>[];
+    final List<Map<String, Object?>> manual = <Map<String, Object?>>[];
+
+    for (final AnalysisContext context in collection.contexts) {
+      final List<String> files = context.contextRoot
+          .analyzedFiles()
+          .where((String f) => f.endsWith('.dart'))
+          .where((String f) => !p.isWithin(generatedDir, f))
+          .where(
+            (String f) => p.isWithin(app.path('lib'), f) || p.isWithin(app.path('test'), f),
+          )
+          .toList()
+        ..sort();
+      for (final String file in files) {
+        final SomeResolvedUnitResult result = await context.currentSession.getResolvedUnit(file);
+        if (result is! ResolvedUnitResult) continue;
+        final _RefVisitor visitor = _RefVisitor(key, matcher, result, app.root);
+        result.unit.accept(visitor);
+        edits.addAll(visitor.edits);
+        manual.addAll(visitor.manual);
+      }
+    }
+
+    if (!matcher.targetSeen) {
+      throw FdartException(
+        'the generated class $outputClass was not found in $targetUri: '
+        'run `flutter gen-l10n`.',
+      );
+    }
+
+    final Map<String, Object?> output = <String, Object?>{
+      'key': key,
+      'target': <String, Object?>{'uri': targetUri, 'class': outputClass},
+      'edits': edits,
+      'manual': manual,
+    };
+    stdout.writeln(const JsonEncoder.withIndent('  ').convert(output));
+    return 0;
+  } finally {
+    await collection.dispose();
+  }
+}
+
+/// Decides whether an element is a member of the generated localization class
+/// (or an override of it in a generated subclass).
+class _TargetMatcher {
+  _TargetMatcher(this.uri, this.className)
+    : generatedPrefix = uri.substring(0, uri.lastIndexOf('/') + 1);
+
+  final String uri;
+  final String className;
+
+  /// The library URI prefix of the generated folder (subclasses live there).
+  final String generatedPrefix;
+
+  /// Set once any element of the target class has been resolved: proof that the
+  /// class exists at [uri] and is what the code uses.
+  bool targetSeen = false;
+
+  bool _isTargetClass(InterfaceElement e) =>
+      e.name == className && e.library.uri.toString() == uri;
+
+  bool isTargetMember(Element? element) {
+    if (element == null) return false;
+    final Element? owner = element.baseElement.enclosingElement;
+    if (owner is! InterfaceElement) return false;
+    if (_isTargetClass(owner)) {
+      targetSeen = true;
+      return true;
+    }
+    // An override in a generated subclass (AppLocalizationsEn, ...).
+    if (!owner.library.uri.toString().startsWith(generatedPrefix)) return false;
+    for (final InterfaceType type in owner.allSupertypes) {
+      if (_isTargetClass(type.element)) {
+        targetSeen = true;
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+class _RefVisitor extends RecursiveAstVisitor<void> {
+  _RefVisitor(this.key, this.matcher, this.unit, this.root);
+
+  final String key;
+  final _TargetMatcher matcher;
+  final ResolvedUnitResult unit;
+  final String root;
+
+  final List<Map<String, Object?>> edits = <Map<String, Object?>>[];
+  final List<Map<String, Object?>> manual = <Map<String, Object?>>[];
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    if (node.name == key && !node.inDeclarationContext()) {
+      final Element? element = node.element;
+      if (matcher.isTargetMember(element)) {
+        edits.add(<String, Object?>{
+          ..._location(unit, root, node.offset),
+          'length': node.length,
+        });
+      } else if (element == null && _isDynamicMember(node)) {
+        manual.add(<String, Object?>{
+          ..._location(unit, root, node.offset),
+          'kind': 'dynamic-receiver',
+          'text': _lineText(node.offset),
+        });
+      }
+    }
+    super.visitSimpleIdentifier(node);
+  }
+
+  @override
+  void visitSimpleStringLiteral(SimpleStringLiteral node) {
+    if (node.value == key) {
+      manual.add(<String, Object?>{
+        ..._location(unit, root, node.offset),
+        'kind': 'string-literal',
+        'text': _lineText(node.offset),
+      });
+    }
+    super.visitSimpleStringLiteral(node);
+  }
+
+  /// `x.key` / `x.key(...)` where `x` is `dynamic` or unresolved.
+  bool _isDynamicMember(SimpleIdentifier node) {
+    final AstNode? parent = node.parent;
+    final Expression? receiver;
+    if (parent is PrefixedIdentifier && parent.identifier == node) {
+      receiver = parent.prefix;
+    } else if (parent is PropertyAccess && parent.propertyName == node) {
+      receiver = parent.realTarget;
+    } else if (parent is MethodInvocation && parent.methodName == node) {
+      receiver = parent.realTarget;
+    } else {
+      return false;
+    }
+    if (receiver == null) return false;
+    final DartType? type = receiver.staticType;
+    return type == null || type is DynamicType || type is InvalidType;
+  }
+
+  String _lineText(int offset) {
+    final int line = unit.lineInfo.getLocation(offset).lineNumber;
+    final int start = unit.lineInfo.getOffsetOfLine(line - 1);
+    final int end = line < unit.lineInfo.lineCount
+        ? unit.lineInfo.getOffsetOfLine(line)
+        : unit.content.length;
+    return unit.content.substring(start, end).trim();
+  }
+}
