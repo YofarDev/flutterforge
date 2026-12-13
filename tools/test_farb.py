@@ -650,3 +650,166 @@ def test_literal_values_skip_script_and_untranslated(tmp_path, capsys):
     code, out = one(tmp_path / "y", capsys, "Write to someone@example.com today",
                     "Write to someone@example.com today", loc="ru")
     assert has(out, "script", "k")
+
+
+# -- diff ---------------------------------------------------------------------
+
+
+def _git(cwd, *args):
+    r = subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                       cwd=cwd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def _arb(root, loc, data):
+    (Path(root) / "lib" / "l10n" / ("app_%s.arb" % loc)).write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _repo(tmp, template, targets):
+    root = build(tmp, template, targets)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    return root
+
+
+def _diff(root, capsys, *args):
+    code = farb.main(["--root", str(root), "diff"] + list(args))
+    cap = capsys.readouterr()
+    return code, cap.out, cap.err
+
+
+BASE_EN = {"@@locale": "en", "a": "Save this draft", "@a": {"description": "Primary action"},
+           "b": "Total: {amount}", "@b": {"description": "Total", "placeholders": {"amount": {"type": "String"}}}}
+BASE_DE = {"@@locale": "de", "a": "Entwurf speichern", "b": "Summe: {amount}"}
+BASE_FR = {"@@locale": "fr", "a": "Enregistrer", "b": "Total : {amount}"}
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return _repo(tmp_path / "app", BASE_EN, {"de": BASE_DE, "fr": BASE_FR})
+
+
+def test_diff_english_change_is_outdated_for_all_locales(repo, capsys):
+    _arb(repo, "en", {**BASE_EN, "a": "Delete this draft"})
+    code, out, _ = _diff(repo, capsys)
+    assert code == 0
+    assert "Potentially outdated translations" in out
+    assert "a  " in out and "2 locales" in out
+    assert "Modified    1 key" in out
+
+
+def test_diff_target_changed_too_gives_nothing(repo, capsys):
+    _arb(repo, "en", {**BASE_EN, "a": "Delete this draft"})
+    _arb(repo, "de", {**BASE_DE, "a": "Entwurf löschen"})
+    _arb(repo, "fr", {**BASE_FR, "a": "Supprimer"})
+    code, out, _ = _diff(repo, capsys, "--json")
+    assert code == 0
+    assert json.loads(out)["outdated"] == {}
+
+
+def test_diff_added_key_is_missing(repo, capsys):
+    _arb(repo, "en", {**BASE_EN, "c": "New", "@c": {"description": "d"}})
+    _, out, _ = _diff(repo, capsys)
+    assert "Missing translations" in out and "2 locales" in out
+
+
+def test_diff_deleted_key_still_in_target_is_stale(repo, capsys):
+    en = {k: v for k, v in BASE_EN.items() if k not in ("b", "@b")}
+    _arb(repo, "en", en)
+    _arb(repo, "fr", {k: v for k, v in BASE_FR.items() if k != "b"})
+    _, out, _ = _diff(repo, capsys)
+    assert "Still present after deletion" in out
+    assert "1 locale (de)" in out
+
+
+def test_diff_punctuation_only_is_listed_and_tagged(repo, capsys):
+    _arb(repo, "en", {**BASE_EN, "a": "Save this draft."})
+    _, out, _ = _diff(repo, capsys)
+    assert "(punctuation/whitespace)" in out
+    assert "1 punctuation/whitespace only: review the adaptation" in out
+    _, js, _ = _diff(repo, capsys, "--json")
+    assert json.loads(js)["outdated"]["a"]["change"] == "punctuation"
+
+
+def test_diff_meta_is_copied_verbatim_and_json_shapes(repo, capsys):
+    _arb(repo, "en", {**BASE_EN, "b": "Sum: {amount}"})
+    _, js, _ = _diff(repo, capsys, "--json", "--lang", "de")
+    data = json.loads(js)
+    assert data["lang"] == "de" and data["base"] == "main"
+    e = data["outdated"]["b"]
+    assert e["meta"] == BASE_EN["@b"]
+    assert e["previousSource"] == "Total: {amount}" and e["currentSource"] == "Sum: {amount}"
+    assert e["currentTranslation"] == "Summe: {amount}" and e["change"] == "text"
+    assert data["missing"] == {} and data["stale"] == []
+    _, js, _ = _diff(repo, capsys, "--json")
+    data = json.loads(js)
+    assert "lang" not in data
+    assert sorted(data["outdated"]["b"]["locales"]) == ["de", "fr"]
+
+
+def test_diff_lang_filter_text(repo, capsys):
+    _arb(repo, "en", {**BASE_EN, "a": "Delete this draft"})
+    _, out, _ = _diff(repo, capsys, "--lang", "fr")
+    assert "1 locale" in out and "2 locales" not in out
+
+
+def test_diff_committed_and_uncommitted_changes_count(repo, capsys):
+    _git(repo, "checkout", "-qb", "work")
+    _arb(repo, "en", {**BASE_EN, "a": "Delete this draft"})
+    _git(repo, "commit", "-qam", "w")
+    _arb(repo, "en", {**BASE_EN, "a": "Delete this draft", "b": "Sum: {amount}"})
+    _, js, _ = _diff(repo, capsys, "--json")
+    assert sorted(json.loads(js)["outdated"]) == ["a", "b"]
+
+
+def test_diff_default_base_is_merge_base_with_main(repo, capsys):
+    _git(repo, "checkout", "-qb", "work")
+    _arb(repo, "en", {**BASE_EN, "a": "Delete this draft"})
+    _git(repo, "commit", "-qam", "w")
+    _git(repo, "checkout", "-q", "main")
+    _arb(repo, "en", {**BASE_EN, "b": "Sum: {amount}"})
+    _git(repo, "commit", "-qam", "main moves")
+    _git(repo, "checkout", "-q", "work")
+    code, js, _ = _diff(repo, capsys, "--json")
+    data = json.loads(js)
+    assert code == 0 and list(data["outdated"]) == ["a"]
+    assert data["base"] == "main"
+
+
+def test_diff_file_absent_at_base_counts_as_added(tmp_path, capsys):
+    root = build(tmp_path / "app", BASE_EN, {"de": BASE_DE})
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "add", "pubspec.yaml", "l10n.yaml")
+    _git(root, "commit", "-qm", "base without ARB files")
+    code, out, _ = _diff(root, capsys)
+    assert code == 0
+    assert "Added       2 keys" in out
+    _, js, _ = _diff(root, capsys, "--json")
+    assert json.loads(js)["missing"] == {} and json.loads(js)["outdated"] == {}
+
+
+def test_diff_unresolvable_base_exits_2(repo, capsys):
+    code, _, err = _diff(repo, capsys, "--base", "nope")
+    assert code == 2
+    assert "Next: pass `--base <ref>`" in err
+
+
+def test_diff_outside_git_repo_exits_2(tmp_path, capsys):
+    root = build(tmp_path / "plain", BASE_EN, {"de": BASE_DE})
+    code, _, err = _diff(root, capsys)
+    assert code == 2 and "Next:" in err
+
+
+def test_diff_truncates_at_40_keys(tmp_path, capsys):
+    en = {"@@locale": "en", **{"k%02d" % i: "Text %d" % i for i in range(45)}}
+    de = {"@@locale": "de", **{"k%02d" % i: "Text %d" % i for i in range(45)}}
+    root = _repo(tmp_path / "app", en, {"de": de})
+    _arb(root, "en", {**en, **{"k%02d" % i: "New %d" % i for i in range(45)}})
+    _, out, _ = _diff(root, capsys)
+    assert out.count("1 locale") == 40
+    assert "… 5 more (use `--json`)" in out
+    _, js, _ = _diff(root, capsys, "--json")
+    assert len(json.loads(js)["outdated"]) == 45

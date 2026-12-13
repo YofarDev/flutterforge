@@ -25,6 +25,9 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from internal.git_changes import GitError, changed_files, git  # noqa: E402,F401
+
 IMPORT_RE = re.compile(r"""^\s*(?:import|export)\s+['"]([^'"]+)['"]""", re.M)
 ROUTE_PATH_RE = re.compile(r"""path:\s*(Routes\.\w+|'[^']*'|"[^"]*")""")
 STATE_RE = re.compile(r"\bclass\s+(\w+)\s+extends\s+(?:Cubit|Bloc)<")
@@ -241,35 +244,6 @@ def cmd_graph(args: argparse.Namespace) -> int:
 
 
 # -- tests-for ------------------------------------------------------------------
-
-class GitError(Exception):
-    pass
-
-
-def git(root: Path, *argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *argv], cwd=root, capture_output=True, text=True)
-
-
-def changed_files(root: Path, ref: str | None) -> tuple[list[str] | None, str, str | None]:
-    """(files, ref used, full-reason). files is None when the run must be full."""
-    explicit = ref is not None
-    use = ref or "HEAD"
-    if git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
-        if explicit:
-            raise GitError("not inside a git repository, cannot resolve " + use)
-        return None, use, "not a git repository"
-    if git(root, "rev-parse", "--verify", "--quiet", f"{use}^{{commit}}").returncode != 0:
-        if explicit:
-            raise GitError(f"git ref '{use}' does not resolve")
-        return None, use, "no commits yet" if git(root, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0 \
-            else f"ref {use} does not resolve"
-    diff = git(root, "diff", "--name-only", "--no-renames", "--relative", use, "--", ".")
-    other = git(root, "ls-files", "--others", "--exclude-standard")
-    if diff.returncode != 0:
-        raise GitError(diff.stderr.strip() or "git diff failed")
-    files = sorted({*diff.stdout.splitlines(), *other.stdout.splitlines()} - {""})
-    return files, use, None
-
 
 def feature_in_ref(root: Path, ref: str, feature: str) -> bool:
     res = git(root, "ls-tree", "-d", "--name-only", ref, f"lib/features/{feature}")

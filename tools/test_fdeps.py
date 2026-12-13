@@ -273,3 +273,19 @@ def test_cli_paths_argument(app):
     lines = out.stdout.splitlines()
     assert lines[0] == "PATHS" and "test/features/a/" in lines and "test/features/d/" in lines
     assert lines[-1].startswith("SUMMARY a (+ consumers d)")
+
+
+def test_explicit_ref_uses_merge_base_not_ref_tip(app):
+    git(app, "checkout", "-qb", "work")
+    write(app, "lib/features/c/presentation/screens/c_screen.dart", "// changed\n")
+    git(app, "add", "-A")
+    git(app, "commit", "-qm", "work")
+    git(app, "checkout", "-q", "main")
+    write(app, "lib/features/d/presentation/screens/d_screen.dart", "// main moved\n")
+    git(app, "add", "-A")
+    git(app, "commit", "-qm", "main moves on")
+    git(app, "checkout", "-q", "work")
+    out = cli(app, "tests-for", "--ref", "main")
+    assert out.stdout.splitlines()[0] == "PATHS"
+    assert "test/features/c/" in out.stdout
+    assert "test/features/d/" not in out.stdout.replace("uses_a", "")

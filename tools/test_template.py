@@ -1689,6 +1689,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "render_feature.py",
         "fwire.py",
         "feature_templates",
+        "internal",
     }
     FORBIDDEN = {
         "verify_template.sh",  # template maintenance
@@ -1719,7 +1720,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
             )
             self.assertIsNotNone(assets)
             declared = set(re.findall(r"'(scripts/[^']+)'", assets.group(1)))
-            expected = {f"scripts/{name}" for name in self.ALLOWED_SCRIPTS if name != "feature_templates"} | declared
+            expected = {f"scripts/{name}" for name in self.ALLOWED_SCRIPTS if name not in ("feature_templates", "internal")} | declared
             tree = {
                 path.relative_to(app).as_posix()
                 for path in (app / "scripts").rglob("*")
@@ -2669,6 +2670,8 @@ class TestFtestChanged(unittest.TestCase):
         (self.app / "scripts").mkdir()
         for name in ("ftest.sh", "fqueue.sh", "fdeps.py"):
             shutil.copy(REPO_ROOT / "scripts" / name, self.app / "scripts" / name)
+        shutil.copytree(REPO_ROOT / "scripts" / "internal", self.app / "scripts" / "internal",
+                        ignore=shutil.ignore_patterns("__pycache__"))
         for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "base"]):
             subprocess.run(
                 ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
@@ -2795,6 +2798,8 @@ class TestFmap(unittest.TestCase):
             (app / "lib/features/shop/shop.dart").write_text("library;\n")
             (app / "scripts").mkdir()
             shutil.copy(REPO_ROOT / "scripts" / "fdeps.py", app / "scripts" / "fdeps.py")
+            shutil.copytree(REPO_ROOT / "scripts" / "internal", app / "scripts" / "internal",
+                            ignore=shutil.ignore_patterns("__pycache__"))
             fmap = str(REPO_ROOT / "scripts" / "fmap.sh")
             shutil.copy(fmap, app / "scripts" / "fmap.sh")
             script = str(app / "scripts" / "fmap.sh")
