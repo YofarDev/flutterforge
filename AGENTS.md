@@ -8,6 +8,8 @@
 
 Included in generated apps; scans are advisory and replace neither verification nor manual review.
 
+Run a tool when its question comes up, not as a routine check. `./scripts/fverify.sh --fix` is the gate: run it once when the change is done, and again only after fixing what it reported. While iterating, run only the changed area's tests with `ftest.sh`. Do not add `fgen --check`, `flayout`, `fl10n`, `fcheck`, `fdead` or `farb` runs the task does not call for.
+
 | Command | When to use it | Effects |
 | --- | --- | --- |
 | `./scripts/fmap.sh [feature [--api]]` | Start of a session, before exploring files; with a feature: its routes, consumers, tests and a test command; `--api`: the feature's public contracts (what its barrel exports) instead of reading its files. | Read-only: one line per feature (one block with a feature; needs `uv`). |
