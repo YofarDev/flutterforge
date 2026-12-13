@@ -9,6 +9,8 @@
 #   fgen.sh <feature_name> --with-dto                 # + transport/domain split
 #   fgen.sh <feature_name> --with-service --with-dto  # full layout
 #   fgen.sh <feature_name> --screen-only              # page with no data
+#   fgen.sh <feature_name> --check                    # read-only integration check
+#   fgen.sh --check                                   # ... of every feature
 #
 #   - Must run inside a FlutterForge application. The app root is resolved by
 #     walking up from the current directory until a pubspec.yaml + lib/ pair
@@ -85,9 +87,55 @@ usage() {
     echo "                 with its route, localized screen, flow test; no data layers"
     echo "                 (not combinable with --with-service / --with-dto)"
     echo ""
+    echo "  --check        no generation: verify a feature's (or, with no name, every"
+    echo "                 feature's) integration; usable alone only (exit 1 on a problem)"
+    echo ""
     echo "Example: $0 user_profile"
     echo "Example: $0 auth --with-service --with-dto"
 }
+
+# --- 0. --check: read-only integration check, nothing is generated ----------------
+# `fgen.sh <feature> --check` / `fgen.sh --check`: judged from resolved
+# elements by scripts/internal/feature_check.py (fdart.dart feature-check).
+# Combined with any other option, or with two names: usage error, exit 64.
+
+CHECK_MODE=false
+for arg in "$@"; do
+    if [ "$arg" = "--check" ]; then
+        CHECK_MODE=true
+    fi
+done
+if [ "$CHECK_MODE" = true ]; then
+    CHECK_FEATURE=""
+    CHECK_NAMES=0
+    for arg in "$@"; do
+        case "$arg" in
+            --check) ;;
+            -*)
+                err "--check cannot be combined with '$arg'."
+                echo ""
+                usage
+                exit 64
+                ;;
+            *)
+                CHECK_FEATURE="$arg"
+                CHECK_NAMES=$((CHECK_NAMES + 1))
+                ;;
+        esac
+    done
+    if [ "$CHECK_NAMES" -gt 1 ]; then
+        err "--check takes at most one feature name."
+        echo ""
+        usage
+        exit 64
+    fi
+    CHECK_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/internal/feature_check.py"
+    [ -f "$CHECK_SCRIPT" ] || { err "Feature check helper missing."; exit 1; }
+    if [ -n "$CHECK_FEATURE" ]; then
+        exec uv run --no-project "$CHECK_SCRIPT" "$CHECK_FEATURE"
+    fi
+    exec uv run --no-project "$CHECK_SCRIPT"
+fi
 
 # --- 1. Arguments ---------------------------------------------------------------
 

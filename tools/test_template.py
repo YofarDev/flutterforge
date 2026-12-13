@@ -766,6 +766,274 @@ SHIPPED_SCRIPTS = sorted((REPO_ROOT / "scripts").glob("*.sh")) + [
 ]
 
 
+class TestFgenCheckShell(unittest.TestCase):
+    """fgen.sh --check with a fake `dart` that prints canned `fdart feature-check`
+    JSON: usage errors, unknown features, every row's level, aggregation. The
+    resolved analysis itself is covered end to end (test_35)."""
+
+    FAKE_DART_CHECK = """#!/bin/sh
+printf '%s\\n' "$@" >> "$FORGE_FAKE_LOG"
+echo '---' >> "$FORGE_FAKE_LOG"
+case "$1" in
+  --version) echo "Dart SDK version: 1.0.0" ;;
+  compile) exit 0 ;;
+  run)
+    if [ -n "${FORGE_FAKE_FCHECK_FAIL:-}" ]; then echo 'boom' >&2; exit 1; fi
+    cat "$FORGE_FAKE_FCHECK_JSON" ;;
+esac
+exit 0
+"""
+
+    @staticmethod
+    def facts(feature: str, **changes) -> dict:
+        pascal = "".join(word.capitalize() for word in feature.split("_"))
+        camel = pascal[0].lower() + pascal[1:]
+        value = {
+            "feature": feature,
+            "analyzed": True,
+            "module": {
+                "file": f"lib/features/{feature}/{feature}_module.dart",
+                "exists": True,
+                "registerFunction": f"register{pascal}Feature",
+                "routesFunction": f"{camel}Routes",
+                "reexported": False,
+            },
+            "registerCalls": [{"file": "lib/core/di/service_locator.dart", "line": 20,
+                               "caller": "setupServiceLocator", "fromSetup": True}],
+            "routesUses": [{"file": "lib/core/router/app_router.dart", "line": 23, "spread": True,
+                            "used": True, "inRoutesArgument": True}],
+            "routePaths": [f"/{feature}"],
+            "routeConstants": [{"name": camel, "file": "x", "line": 1, "exists": True, "value": f"/{feature}"}],
+            "l10n": {
+                "class": "AppLocalizations", "generated": True, "templateFound": True,
+                "locales": ["en", "fr"],
+                "keys": [{"name": f"{camel}Title", "resolved": True, "inTemplate": True,
+                          "missingIn": [], "file": "x", "line": 1}],
+            },
+            "parts": [{"file": f"lib/features/{feature}/domain/models/{feature}.dart",
+                       "uri": f"{feature}.freezed.dart", "exists": True, "generated": True}],
+            "generatedErrors": [],
+            "files": [f"lib/features/{feature}/{feature}_module.dart"],
+        }
+        for key, replacement in changes.items():
+            value[key] = replacement
+        return value
+
+    def make_app(self, parent: Path, features: list[str]) -> Path:
+        app = make_fake_app(parent)
+        for name in features:
+            (app / "lib" / "features" / name).mkdir(parents=True)
+        (app / "scripts").mkdir()
+        (app / "scripts" / "fdart.dart").write_text("// fake\n")
+        (app / "test" / "core" / "di").mkdir(parents=True)
+        (app / "test" / "core" / "di" / "service_locator_test.dart").write_text(
+            "".join(f"import 'package:fake_app/features/{name}/{name}.dart';\n" for name in features)
+        )
+        return app
+
+    def run_check(self, app: Path, parent: Path, facts: list[dict], arguments: list[str],
+                  fail: bool = False):
+        env, log = fake_tool_env(parent)
+        fake = parent / "fakebin" / "dart"
+        fake.write_text(self.FAKE_DART_CHECK)
+        fake.chmod(0o755)
+        payload = parent / "facts.json"
+        payload.write_text(json.dumps({"features": facts}))
+        env["FORGE_FAKE_FCHECK_JSON"] = str(payload)
+        if fail:
+            env["FORGE_FAKE_FCHECK_FAIL"] = "1"
+        result = subprocess.run(
+            ["bash", str(FGEN), *arguments], cwd=str(app), env=env, capture_output=True,
+            text=True, timeout=COMMAND_TIMEOUT,
+        )
+        return result, read_invocations(log)
+
+    def test_usage_errors_exit_64_and_write_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha", "beta"])
+            before = tree_snapshot(app)
+            for arguments in (["--check", "--screen-only"], ["alpha", "--check", "--with-dto"],
+                              ["alpha", "beta", "--check"], ["--check", "--bogus"]):
+                with self.subTest(arguments=arguments):
+                    result, calls = self.run_check(app, parent, [], arguments)
+                    self.assertEqual(result.returncode, 64, msg=fmt(result))
+                    self.assertEqual(calls, [])
+            self.assertEqual(tree_snapshot(app), before)
+
+    def test_unknown_feature_exits_2_and_lists_the_known_ones(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha", "beta"])
+            result, calls = self.run_check(app, parent, [], ["gamma", "--check"])
+            self.assertEqual(result.returncode, 2, msg=fmt(result))
+            self.assertIn("unknown feature 'gamma'", result.stderr)
+            self.assertIn("alpha, beta", result.stderr)
+            self.assertEqual(calls, [])
+
+    def test_healthy_feature_prints_every_row_and_exits_0(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha", "beta"])
+            result, calls = self.run_check(app, parent, [self.facts("alpha")], ["alpha", "--check"])
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            lines = result.stdout.splitlines()
+            self.assertEqual(lines[0], "alpha (default)")
+            self.assertEqual(
+                lines[1:],
+                [
+                    "✓ Module: registerAlphaFeature, alphaRoutes",
+                    "✓ DI: registerAlphaFeature called from lib/core/di/service_locator.dart",
+                    "✓ Router: alphaRoutes spread in lib/core/router/app_router.dart; route /alpha",
+                    "✓ DI smoke test: test/core/di/service_locator_test.dart references alpha",
+                    "✓ Localization: 1 key used, all in the template ARB",
+                    "✓ Generated: 1 generated file present",
+                ],
+            )
+            run = [call for call in calls if "feature-check" in call]
+            self.assertEqual(len(run), 1, msg=str(calls))
+            self.assertEqual(run[0][-3:], ["feature-check", "alpha", "--json"])
+
+    def test_camel_case_name_is_normalized(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["my_feature"])
+            result, calls = self.run_check(app, parent, [self.facts("my_feature")], ["myFeature", "--check"])
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertTrue(result.stdout.startswith("my_feature (default)"), msg=fmt(result))
+
+    def test_screen_only_feature_skips_di_rows(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["about"])
+            facts = self.facts("about")
+            facts["module"]["registerFunction"] = None
+            facts["registerCalls"] = []
+            facts["parts"] = []
+            result, _ = self.run_check(app, parent, [facts], ["about", "--check"])
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("about (screen-only)", result.stdout)
+            self.assertIn("– DI: screen-only feature", result.stdout)
+            self.assertIn("– DI smoke test: screen-only feature", result.stdout)
+            self.assertIn("– Generated: no generated files", result.stdout)
+
+    def test_each_error_row_exits_1_and_the_first_one_gives_the_next_step(self) -> None:
+        def no_register(f):
+            f["registerCalls"] = []
+
+        def no_spread(f):
+            f["routesUses"] = [dict(f["routesUses"][0], used=False)]
+
+        def missing_constant(f):
+            f["routeConstants"] = [{"name": "typo", "file": "x", "line": 1, "exists": False, "value": None}]
+
+        def missing_part(f):
+            f["parts"][0]["exists"] = False
+
+        def missing_key(f):
+            f["l10n"]["keys"] = [{"name": "alphaGone", "resolved": False, "inTemplate": False,
+                                  "missingIn": ["en", "fr"], "file": "x", "line": 1}]
+
+        def no_module(f):
+            f["module"].update(exists=False, registerFunction=None, routesFunction=None)
+
+        def empty_module(f):
+            f["module"].update(registerFunction=None, routesFunction=None)
+
+        cases = (
+            (no_register, "✗ DI: registerAlphaFeature is never called under lib/",
+             "Next: call registerAlphaFeature(getIt); in setupServiceLocator (lib/core/di/service_locator.dart"),
+            (no_spread, "✗ Router: alphaRoutes is never spread into a route list under lib/",
+             "Next: add ...alphaRoutes(getIt), to the routes list in lib/core/router/app_router.dart"),
+            (missing_constant, "✗ Router: Routes.typo is used by the feature and does not exist",
+             "Next: add static const String typo"),
+            (missing_part, "✗ Generated: domain/models/alpha.freezed.dart missing",
+             "Next: ./scripts/fcodegen.sh --models"),
+            (missing_key, "✗ Localization: alphaGone used but not in the template ARB",
+             "Next: ./scripts/fstr.sh alphaGone"),
+            (no_module, "✗ Module: lib/features/alpha/alpha_module.dart missing", "Next: create"),
+            (empty_module, "✗ Module: lib/features/alpha/alpha_module.dart declares no routes function",
+             "Next: declare"),
+        )
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha"])
+            for change, row, hint in cases:
+                with self.subTest(row=row):
+                    facts = self.facts("alpha")
+                    change(facts)
+                    result, _ = self.run_check(app, parent, [facts], ["alpha", "--check"])
+                    self.assertEqual(result.returncode, 1, msg=fmt(result))
+                    self.assertIn(row, result.stdout)
+                    self.assertIn(hint, result.stdout)
+
+    def test_each_warning_row_exits_0(self) -> None:
+        def elsewhere(f):
+            f["registerCalls"] = [{"file": "lib/other.dart", "line": 4, "caller": "later", "fromSetup": False}]
+
+        def stale_generated_l10n(f):
+            f["l10n"]["keys"][0].update(resolved=False)
+
+        def missing_locale(f):
+            f["l10n"]["keys"][0]["missingIn"] = ["fr"]
+
+        def stale_models(f):
+            f["generatedErrors"] = [{"file": "lib/features/alpha/domain/models/alpha.dart", "line": 8,
+                                     "code": "redirect_to_invalid_function_type", "message": "bad redirect"}]
+
+        cases = (
+            (elsewhere, "! DI: registerAlphaFeature called from lib/other.dart:4 in later, not from setupServiceLocator"),
+            (stale_generated_l10n, "! Localization: alphaTitle in the template ARB but AppLocalizations does not have it"),
+            (missing_locale, "! Localization: 1 missing in fr (./scripts/farb.sh diff)"),
+            (stale_models, "! Generated: generated code looks out of date: 1 analyzer error, first "
+                           "lib/features/alpha/domain/models/alpha.dart:8 bad redirect"),
+        )
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha"])
+            for change, row in cases:
+                with self.subTest(row=row):
+                    facts = self.facts("alpha")
+                    change(facts)
+                    result, _ = self.run_check(app, parent, [facts], ["alpha", "--check"])
+                    self.assertEqual(result.returncode, 0, msg=fmt(result))
+                    self.assertIn(row, result.stdout)
+                    self.assertNotIn("Next:", result.stdout)
+            # The smoke test that mentions nothing from the feature.
+            (app / "test" / "core" / "di" / "service_locator_test.dart").write_text("void main() {}\n")
+            result, _ = self.run_check(app, parent, [self.facts("alpha")], ["alpha", "--check"])
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("! DI smoke test: no check mentions alpha", result.stdout)
+
+    def test_all_features_aggregate_in_one_analysis(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha", "beta"])
+            broken = self.facts("beta", registerCalls=[])
+            warned = self.facts("alpha")
+            warned["l10n"]["keys"][0]["missingIn"] = ["fr"]
+            result, calls = self.run_check(app, parent, [warned, broken], ["--check"])
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("alpha (default)", result.stdout)
+            self.assertIn("beta (default)", result.stdout)
+            self.assertTrue(result.stdout.rstrip().endswith("FGEN failed features=beta"), msg=fmt(result))
+            run = [call for call in calls if "feature-check" in call]
+            self.assertEqual(len(run), 1, msg=str(calls))
+            self.assertEqual(run[0][-4:], ["feature-check", "alpha", "beta", "--json"])
+            result, _ = self.run_check(app, parent, [warned, self.facts("beta")], ["--check"])
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertTrue(result.stdout.rstrip().endswith("FGEN ok features=2 warnings=1"), msg=fmt(result))
+
+    def test_analysis_failure_is_a_tool_failure_not_a_verdict(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fcheck_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent, ["alpha"])
+            result, _ = self.run_check(app, parent, [], ["alpha", "--check"], fail=True)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("fdart feature-check failed", result.stderr)
+            self.assertNotIn("✓", result.stdout)
+
+
 class TestFeatureRenderer(unittest.TestCase):
     def test_values_are_literal_and_not_recursively_expanded(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge_render_") as raw:
@@ -5441,6 +5709,237 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
             "retry reloads",
         )
 
+    # -- fgen --check: integration invariants, from resolved elements ------------
+
+    def test_35_fgen_check_reports_integration_invariants(self) -> None:
+        """tools/fdart_tests/feature_check/: the acceptance set (Home, Counter,
+        a fresh feature in each mode, a refactored fixture) passes with no
+        error and no warning; every error and warning row is provoked."""
+        import contextlib
+
+        def check(*arguments: str) -> subprocess.CompletedProcess:
+            return run_command(
+                ["bash", "scripts/fgen.sh", *arguments, "--check"], cwd=self.app, timeout=SLOW_TIMEOUT
+            )
+
+        def assert_clean(result: subprocess.CompletedProcess) -> None:
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            for line in result.stdout.splitlines():
+                self.assertFalse(line.startswith(("✗", "!")), msg=fmt(result))
+
+        def rows(result: subprocess.CompletedProcess, label: str) -> list[str]:
+            return [line for line in result.stdout.splitlines() if line.split(" ", 1)[-1].startswith(label)]
+
+        @contextlib.contextmanager
+        def edited(relative: str, change):
+            path = self.app / relative
+            before = path.read_bytes()
+            changed = change(before.decode("utf-8"))
+            self.assertNotEqual(changed, before.decode("utf-8"), msg=f"{relative} was not changed")
+            path.write_text(changed, encoding="utf-8")
+            try:
+                yield
+            finally:
+                path.write_bytes(before)
+
+        @contextlib.contextmanager
+        def deleted(relative: str):
+            path = self.app / relative
+            before = path.read_bytes()
+            path.unlink()
+            try:
+                yield
+            finally:
+                path.write_bytes(before)
+
+        # Home (register call with arguments, route `/`) and Counter.
+        for name, route in (("home", "route /"), ("counter", "route /counter")):
+            result = check(name)
+            assert_clean(result)
+            self.assertIn(route, result.stdout)
+        self.assertIn("registerHomeFeature, homeRoutes", check("home").stdout)
+
+        # A fresh feature in each mode.
+        modes = (
+            ("checkdefault", [], "(default)"),
+            ("checkfull", ["--with-service", "--with-dto"], "(default + service + dto)"),
+            ("checkpage", ["--screen-only"], "(screen-only)"),
+        )
+        for name, flags, label in modes:
+            generated = run_app_fgen(self.app, name, flags, timeout=SLOW_TIMEOUT)
+            self.assertEqual(generated.returncode, 0, msg=fmt(generated))
+            result = check(name)
+            assert_clean(result)
+            self.assertTrue(result.stdout.startswith(f"{name} {label}\n"), msg=fmt(result))
+        self.assertIn("– DI: screen-only", check("checkpage").stdout)
+
+        # The refactored fixture: several named arguments over several lines, a
+        # custom route path, l10n through a field and a local, no data source,
+        # renamed files.
+        fixture = REPO_ROOT / "tools" / "fdart_tests" / "feature_check" / "refactored"
+        l10n_dir = self.app / "lib" / "core" / "l10n"
+        wired = [
+            self.app / "lib/core/di/service_locator.dart",
+            self.app / "lib/core/router/app_router.dart",
+            self.app / "test/core/di/service_locator_test.dart",
+        ]
+        originals = {path: path.read_bytes() for path in [*wired, *l10n_dir.glob("*.arb")]}
+        shelf = self.app / "lib" / "features" / "shelf"
+        package = re.search(r"^name:\s*(\w+)", (self.app / "pubspec.yaml").read_text(), re.M).group(1)
+        try:
+            shutil.copytree(fixture / "lib" / "features" / "shelf", shelf)
+            added = run_command(
+                ["bash", "scripts/fstr.sh", "shelfTitle", "Etagere", "Shelf",
+                 "shelfCount", "{count} etageres", "{count} shelves"],
+                cwd=self.app, timeout=SLOW_TIMEOUT,
+            )
+            self.assertEqual(added.returncode, 0, msg=fmt(added))
+            locator, router, smoke = wired
+            locator.write_text(
+                locator.read_text()
+                .replace("import 'package:get_it/get_it.dart';",
+                         "import 'package:get_it/get_it.dart';\n\nimport '../../features/shelf/shelf_module.dart';", 1)
+                .replace("  // fgen:register-features",
+                         "  registerShelfFeature(\n    getIt,\n    verbose: true,\n"
+                         "    timeout: const Duration(seconds: 1),\n  );\n  // fgen:register-features", 1)
+            )
+            router.write_text(
+                router.read_text()
+                .replace("import 'package:go_router/go_router.dart';",
+                         "import 'package:go_router/go_router.dart';\n\nimport '../../features/shelf/shelf_module.dart';", 1)
+                .replace("          // fgen:routes", "          ...shelfRoutes(getIt),\n          // fgen:routes", 1)
+            )
+            smoke.write_text(
+                smoke.read_text()
+                .replace("import 'package:flutter_test/flutter_test.dart';",
+                         "import 'package:flutter_test/flutter_test.dart';\n"
+                         f"import 'package:{package}/features/shelf/data/shelf_store.dart';", 1)
+                .replace("    // fgen:resolve",
+                         "    expect(getIt<IShelfStore>(), isA<ShelfStore>());\n    // fgen:resolve", 1)
+            )
+            analyzed = run_command(["dart", "analyze", "lib", "test/core"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(analyzed.returncode, 0, msg="the fixture must compile" + fmt(analyzed))
+            result = check("shelf")
+            assert_clean(result)
+            self.assertIn("registerShelfFeature, shelfRoutes", result.stdout)
+            self.assertIn("route /library/shelves", result.stdout)
+            self.assertIn("2 keys used, all in the template ARB", result.stdout)
+            self.assertIn("(default)", result.stdout.splitlines()[0])
+            # Without a smoke-test mention the same feature is only a warning.
+            with edited("test/core/di/service_locator_test.dart",
+                        lambda text: "\n".join(
+                            line for line in text.split("\n") if "shelf" not in line.lower())):
+                warned = check("shelf")
+                self.assertEqual(warned.returncode, 0, msg=fmt(warned))
+                self.assertTrue(rows(warned, "DI smoke test")[0].startswith("!"), msg=fmt(warned))
+        finally:
+            for path, content in originals.items():
+                path.write_bytes(content)
+            shutil.rmtree(shelf, ignore_errors=True)
+            run_command(["flutter", "gen-l10n"], cwd=self.app, timeout=SLOW_TIMEOUT)
+
+        # Errors: each one fails the check (exit 1), names the problem and
+        # points at the fix.
+        feature = "checkdefault"
+        base = f"lib/features/{feature}"
+        with edited("lib/core/di/service_locator.dart",
+                    lambda text: text.replace("registerCheckdefaultFeature(getIt);", "")):
+            result = check(feature)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("✗ DI: registerCheckdefaultFeature is never called", result.stdout)
+            self.assertIn("Next: call registerCheckdefaultFeature(getIt);", result.stdout)
+        with edited("lib/core/router/app_router.dart",
+                    lambda text: text.replace("...checkdefaultRoutes(getIt),", "")):
+            result = check(feature)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("✗ Router: checkdefaultRoutes is never spread", result.stdout)
+            self.assertIn("Next: add ...checkdefaultRoutes(getIt),", result.stdout)
+        with edited(f"{base}/{feature}_module.dart",
+                    lambda text: text.replace("Routes.checkdefault", "Routes.checkdefaultTypo")):
+            result = check(feature)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("✗ Router: Routes.checkdefaultTypo is used by the feature and does not exist", result.stdout)
+        with deleted(f"{base}/domain/models/{feature}.freezed.dart"):
+            result = check(feature)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn(f"✗ Generated: domain/models/{feature}.freezed.dart missing", result.stdout)
+            self.assertIn("Next: ./scripts/fcodegen.sh --models", result.stdout)
+        with edited(f"{base}/presentation/screens/{feature}_screen.dart",
+                    lambda text: text.replace("l10n.checkdefaultTitle", "l10n.checkdefaultNoSuchKey")):
+            result = check(feature)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("✗ Localization: checkdefaultNoSuchKey used but not in the template ARB", result.stdout)
+            self.assertIn('Next: ./scripts/fstr.sh checkdefaultNoSuchKey', result.stdout)
+        with deleted(f"{base}/{feature}_module.dart"):
+            result = check(feature)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn(f"✗ Module: {base}/{feature}_module.dart missing", result.stdout)
+        # Aggregation: one broken feature fails the run and is the only one named.
+        with deleted(f"{base}/domain/models/{feature}.freezed.dart"):
+            result = check()
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn(f"FGEN failed features={feature}", result.stdout)
+
+        # Warnings: exit 0, the row says what to do.
+        with edited("lib/core/di/service_locator.dart",
+                    lambda text: text.replace("  registerCheckdefaultFeature(getIt);\n", "")
+                    + "\nvoid lateRegistration(GetIt g) {\n  registerCheckdefaultFeature(g);\n}\n"):
+            result = check(feature)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("! DI: registerCheckdefaultFeature called from", result.stdout)
+            self.assertIn("in lateRegistration, not from setupServiceLocator", result.stdout)
+        with edited("test/core/di/service_locator_test.dart",
+                    lambda text: "\n".join(
+                        line for line in text.split("\n") if "checkdefault" not in line.lower())):
+            result = check(feature)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn(f"! DI smoke test: no check mentions {feature}", result.stdout)
+        # A field added to a Freezed model, build_runner not run.
+        with edited(f"{base}/domain/models/{feature}.dart",
+                    lambda text: re.sub(r"(@Default\(''\) String name)", r"\1, required int amount", text, count=1)):
+            result = check(feature)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("! Generated: generated code looks out of date", result.stdout)
+        # A key in the template ARB that the generated class does not have yet.
+        arb_before = {path: path.read_bytes() for path in l10n_dir.glob("*.arb")}
+        try:
+            for path in arb_before:
+                data = json.loads(arb_before[path])
+                data["checkdefaultExtra"] = "x"
+                path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            with edited(f"{base}/presentation/screens/{feature}_screen.dart",
+                        lambda text: text.replace("l10n.checkdefaultTitle", "l10n.checkdefaultExtra")):
+                result = check(feature)
+                self.assertEqual(result.returncode, 0, msg=fmt(result))
+                self.assertIn("! Localization: checkdefaultExtra in the template ARB", result.stdout)
+                self.assertIn("./scripts/fcodegen.sh --l10n", result.stdout)
+            # A translation missing in one locale.
+            french = l10n_dir / "app_localizations_fr.arb"
+            data = json.loads(arb_before[french])
+            del data["checkdefaultTitle"]
+            french.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            result = check(feature)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("! Localization: 1 missing in fr (./scripts/farb.sh diff)", result.stdout)
+        finally:
+            for path, content in arb_before.items():
+                path.write_bytes(content)
+
+        # Usage, unknown feature, all features.
+        for arguments in (["--check", "--screen-only"], ["--check", "checkdefault", "--with-dto"],
+                          ["checkdefault", "checkfull", "--check"]):
+            result = run_command(["bash", "scripts/fgen.sh", *arguments], cwd=self.app)
+            self.assertEqual(result.returncode, 64, msg=fmt(result))
+        result = check("nosuchfeature")
+        self.assertEqual(result.returncode, 2, msg=fmt(result))
+        self.assertIn("counter", result.stderr)
+        self.assertIn("home", result.stderr)
+        result = check()
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertRegex(result.stdout, r"FGEN ok features=\d+ warnings=0")
+        for name in ("home", "counter", "checkdefault", "checkfull", "checkpage"):
+            self.assertRegex(result.stdout, rf"(?m)^{name} \(")
+
     def test_23_third_language_and_regional_variant_resolve(self) -> None:
         """es and fr_CA: the delegates test holds for any added locale."""
         l10n = self.app / "lib" / "core" / "l10n"
@@ -5657,6 +6156,10 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
         self.assertEqual(verify1.returncode, 0, msg=fmt(verify1))
         locator = (fresh / "lib/core/di/service_locator.dart").read_text()
         self.assertNotIn("ounter", locator)
+        # `fgen --check` is clean on what is left (Home only).
+        checked = run_command(["bash", "scripts/fgen.sh", "--check"], cwd=fresh, timeout=SLOW_TIMEOUT)
+        self.assertEqual(checked.returncode, 0, msg=fmt(checked))
+        self.assertIn("FGEN ok features=1 warnings=0", checked.stdout)
 
         # Repeated removal: harmless no-op that does not damage the app.
         snapshot = tree_snapshot(fresh / "lib")

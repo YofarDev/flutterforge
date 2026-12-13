@@ -28,6 +28,7 @@ import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
+import 'package:analyzer/diagnostic/diagnostic.dart';
 import 'package:analyzer/source/line_info.dart';
 import 'package:path/path.dart' as p;
 
@@ -51,6 +52,8 @@ Future<int> _run(List<String> args) async {
     switch (args.first) {
       case 'l10n-refs':
         return await _l10nRefs(args.sublist(1));
+      case 'feature-check':
+        return await _featureCheck(args.sublist(1));
       default:
         stderr.writeln('fdart: unknown command "${args.first}"');
         stderr.write(_usage);
@@ -361,5 +364,608 @@ class _RefVisitor extends RecursiveAstVisitor<void> {
         ? unit.lineInfo.getOffsetOfLine(line)
         : unit.content.length;
     return unit.content.substring(start, end).trim();
+  }
+}
+
+// ---- feature-check ----------------------------------------------------------
+//
+// `feature-check <feature>... --json` gathers, from resolved elements, the facts
+// that `fgen.sh --check` (scripts/internal/feature_check.py) judges:
+//
+//   * the module's register function and routes function (declared in
+//     `<f>_module.dart`, or re-exported by it);
+//   * every invocation of them under lib/: whether the register call is
+//     reachable from `setupServiceLocator`, whether the routes call is spread or
+//     passed on;
+//   * the `Routes.x` constants used by the feature, with their values, and the
+//     `GoRoute(path: ...)` values;
+//   * the members used on the generated localization class under the feature
+//     (resolved or not) and whether each is in the template ARB;
+//   * `part` files and the analyzer errors that point at generated code.
+//
+// Output: {"features": [{...}, ...]}, one object per requested feature. Nothing
+// here decides what is an error: that is the caller's job.
+
+/// Members of the generated localization class that are not messages.
+const Set<String> _fcNonKeys = <String>{
+  'localeName',
+  'of',
+  'delegate',
+  'supportedLocales',
+  'localizationsDelegates',
+  'hashCode',
+  'runtimeType',
+  'toString',
+  'noSuchMethod',
+};
+
+/// Analyzer diagnostics that, in a file that has a generated `part`, follow from
+/// that generated code being out of date (a model whose redirected constructor
+/// no longer matches the generated class, a missing generated member).
+const Set<String> _fcGeneratedCodes = <String>{
+  'redirect_to_invalid_function_type',
+  'redirect_to_invalid_return_type',
+  'redirect_to_missing_constructor',
+  'redirect_to_non_class',
+  'non_abstract_class_inherits_abstract_member',
+  'mixin_application_not_implemented_interface',
+  'mixin_of_non_class',
+};
+
+class _FcFacts {
+  _FcFacts(this.feature);
+
+  final String feature;
+  String? moduleRel;
+  bool moduleExists = false;
+  String? moduleFile;
+  String? registerName;
+  String? routesName;
+  String? registerKey;
+  String? routesKey;
+  bool reexported = false;
+  final List<Map<String, Object?>> registerCalls = <Map<String, Object?>>[];
+  final List<Map<String, Object?>> routesUses = <Map<String, Object?>>[];
+  final Set<String> routePaths = <String>{};
+  final List<Map<String, Object?>> routeConstants = <Map<String, Object?>>[];
+  final Map<String, Map<String, Object?>> l10nKeys = <String, Map<String, Object?>>{};
+  final List<Map<String, Object?>> parts = <Map<String, Object?>>[];
+  final List<Map<String, Object?>> generatedErrors = <Map<String, Object?>>[];
+  final List<String> files = <String>[];
+}
+
+class _FcState {
+  final Map<String, _FcFacts> byFeature = <String, _FcFacts>{};
+  final Map<String, Set<String>> callEdges = <String, Set<String>>{};
+  final List<_FcCall> registerCalls = <_FcCall>[];
+  String? setupKey;
+}
+
+class _FcCall {
+  _FcCall(this.facts, this.entry, this.callerKey);
+  final _FcFacts facts;
+  final Map<String, Object?> entry;
+  final String? callerKey;
+}
+
+String _fcKey(Element element) => '${element.library?.uri}#${element.name}';
+
+Future<int> _featureCheck(List<String> args) async {
+  final List<String> features = args.where((String a) => !a.startsWith('--')).toList();
+  if (features.isEmpty) {
+    stderr.writeln('fdart: feature-check takes at least one feature name.');
+    return 64;
+  }
+  final AppContext app = AppContext.discover();
+  final String featuresDir = app.path('lib/features');
+  final _FcState state = _FcState();
+  for (final String feature in features) {
+    if (!Directory(p.join(featuresDir, feature)).existsSync()) {
+      throw FdartException('lib/features/$feature does not exist.');
+    }
+    state.byFeature[feature] = _FcFacts(feature);
+  }
+
+  final Map<String, String> l10n = readL10nYaml(app.root);
+  final String arbDirRel = l10n['arb-dir'] ?? 'lib/l10n';
+  final String templateName = l10n['template-arb-file'] ?? 'app_en.arb';
+  final String outputDir = l10n['output-dir'] ?? arbDirRel;
+  final String outputFile = l10n['output-localization-file'] ?? 'app_localizations.dart';
+  final String outputClass = l10n['output-class'] ?? 'AppLocalizations';
+  final String generatedPath = app.path(p.join(outputDir, outputFile));
+  final String generatedDir = app.path(outputDir);
+  final String generatedStem = p.basenameWithoutExtension(outputFile);
+  bool isL10nGenerated(String file) =>
+      p.dirname(file) == generatedDir &&
+      (p.basename(file) == outputFile ||
+          (p.basename(file).startsWith('${generatedStem}_') && file.endsWith('.dart')));
+  final String libPrefix = '${app.path('lib')}${p.separator}';
+  final String targetUri = generatedPath.startsWith(libPrefix)
+      ? 'package:${app.packageName}/${p.relative(generatedPath, from: app.path('lib')).replaceAll(r'\', '/')}'
+      : Uri.file(generatedPath).toString();
+  final bool l10nGenerated = File(generatedPath).existsSync();
+  final _TargetMatcher matcher = _TargetMatcher(targetUri, outputClass);
+  final _FcArb arb = _FcArb.read(app.path(arbDirRel), templateName);
+
+  final AnalysisContextCollection collection = app.openCollection(<String>['lib']);
+  try {
+    final List<String> files = <String>{
+      for (final AnalysisContext context in collection.contexts)
+        ...context.contextRoot.analyzedFiles().where(
+          (String f) =>
+              f.endsWith('.dart') && p.isWithin(app.path('lib'), f) && !isL10nGenerated(f),
+        ),
+    }.toList()
+      ..sort();
+
+    // Pass 1: each module's register and routes functions.
+    for (final _FcFacts facts in state.byFeature.values) {
+      final String module = p.join(featuresDir, facts.feature, '${facts.feature}_module.dart');
+      facts.moduleRel = _fcRel(app, module);
+      facts.moduleFile = module;
+      facts.moduleExists = File(module).existsSync();
+      if (!facts.moduleExists) continue;
+      final SomeResolvedUnitResult result = await collection
+          .contextFor(module)
+          .currentSession
+          .getResolvedUnit(module);
+      if (result is! ResolvedUnitResult) continue;
+      final LibraryElement library = result.libraryElement;
+      final List<TopLevelFunctionElement> own = library.topLevelFunctions
+          .where((TopLevelFunctionElement f) => !(f.name ?? '_').startsWith('_'))
+          .toList();
+      final List<TopLevelFunctionElement> exported = <TopLevelFunctionElement>[
+        for (final LibraryElement other in library.exportedLibraries)
+          ...other.topLevelFunctions.where((TopLevelFunctionElement f) => !(f.name ?? '_').startsWith('_')),
+      ];
+      final List<TopLevelFunctionElement> all = <TopLevelFunctionElement>[...own, ...exported];
+      bool isRoutes(TopLevelFunctionElement f) {
+        final String type = f.returnType.getDisplayString();
+        return type.contains('RouteBase') || type.contains('GoRoute');
+      }
+
+      final String camel = _fcCamel(facts.feature);
+      final String pascal = _fcPascal(facts.feature);
+      final List<TopLevelFunctionElement> routeFns = all.where(isRoutes).toList();
+      final List<TopLevelFunctionElement> registerFns = all
+          .where((TopLevelFunctionElement f) => !isRoutes(f) && (f.name ?? '').startsWith('register'))
+          .toList();
+      TopLevelFunctionElement? pick(List<TopLevelFunctionElement> fns, String preferred) {
+        for (final TopLevelFunctionElement f in fns) {
+          if (f.name == preferred) return f;
+        }
+        return fns.isEmpty ? null : fns.first;
+      }
+
+      final TopLevelFunctionElement? routes = pick(routeFns, '${camel}Routes');
+      final TopLevelFunctionElement? register = pick(registerFns, 'register${pascal}Feature');
+      if (routes != null) {
+        facts.routesName = routes.name;
+        facts.routesKey = _fcKey(routes);
+        if (!own.contains(routes)) facts.reexported = true;
+      }
+      if (register != null) {
+        facts.registerName = register.name;
+        facts.registerKey = _fcKey(register);
+        if (!own.contains(register)) facts.reexported = true;
+      }
+    }
+
+    // Pass 2: every file under lib/.
+    final Map<String, _FcFacts> byRegisterKey = <String, _FcFacts>{
+      for (final _FcFacts f in state.byFeature.values)
+        if (f.registerKey != null) f.registerKey!: f,
+    };
+    final Map<String, _FcFacts> byRoutesKey = <String, _FcFacts>{
+      for (final _FcFacts f in state.byFeature.values)
+        if (f.routesKey != null) f.routesKey!: f,
+    };
+    bool analyzed = true;
+    for (final String file in files) {
+      final SomeResolvedUnitResult result = await collection
+          .contextFor(file)
+          .currentSession
+          .getResolvedUnit(file);
+      if (result is! ResolvedUnitResult) {
+        analyzed = false;
+        continue;
+      }
+      final String rel = _fcRel(app, file);
+      _FcFacts? owner;
+      final String inFeatures = p.relative(file, from: featuresDir);
+      if (!inFeatures.startsWith('..')) {
+        owner = state.byFeature[p.split(inFeatures).first];
+      }
+      owner?.files.add(rel);
+      final _FcVisitor visitor = _FcVisitor(
+        unit: result,
+        root: app.root,
+        rel: rel,
+        state: state,
+        owner: owner,
+        byRegisterKey: byRegisterKey,
+        byRoutesKey: byRoutesKey,
+        matcher: matcher,
+        arb: arb,
+        isModuleFile: owner != null && file == owner.moduleFile,
+      );
+      result.unit.accept(visitor);
+      if (owner != null) {
+        _fcPartsAndErrors(app, result, file, rel, owner);
+      }
+    }
+
+    // The register calls that setupServiceLocator reaches, through any chain of
+    // top-level functions.
+    final Set<String> reachable = <String>{};
+    final String? setup = state.setupKey;
+    if (setup != null) {
+      final List<String> queue = <String>[setup];
+      while (queue.isNotEmpty) {
+        final String key = queue.removeLast();
+        if (!reachable.add(key)) continue;
+        queue.addAll(state.callEdges[key] ?? const <String>{});
+      }
+    }
+    for (final _FcCall call in state.registerCalls) {
+      call.entry['fromSetup'] = call.callerKey != null && reachable.contains(call.callerKey);
+    }
+
+    final List<Map<String, Object?>> out = <Map<String, Object?>>[
+      for (final String feature in features)
+        _fcFeatureJson(state.byFeature[feature]!, app, l10nGenerated, outputClass, arb, analyzed),
+    ];
+    stdout.writeln(const JsonEncoder.withIndent('  ').convert(<String, Object?>{'features': out}));
+    return 0;
+  } finally {
+    await collection.dispose();
+  }
+}
+
+String _fcRel(AppContext app, String file) => p.relative(file, from: app.root).replaceAll(r'\', '/');
+
+String _fcPascal(String snake) => snake
+    .split('_')
+    .where((String w) => w.isNotEmpty)
+    .map((String w) => w[0].toUpperCase() + w.substring(1))
+    .join();
+
+String _fcCamel(String snake) {
+  final String pascal = _fcPascal(snake);
+  return pascal.isEmpty ? pascal : pascal[0].toLowerCase() + pascal.substring(1);
+}
+
+Map<String, Object?> _fcFeatureJson(
+  _FcFacts f,
+  AppContext app,
+  bool l10nGenerated,
+  String outputClass,
+  _FcArb arb,
+  bool analyzed,
+) {
+  final List<Map<String, Object?>> keys = f.l10nKeys.values.toList()
+    ..sort(
+      (Map<String, Object?> a, Map<String, Object?> b) =>
+          (a['name']! as String).compareTo(b['name']! as String),
+    );
+  return <String, Object?>{
+    'feature': f.feature,
+    'analyzed': analyzed,
+    'module': <String, Object?>{
+      'file': f.moduleRel,
+      'exists': f.moduleExists,
+      'registerFunction': f.registerName,
+      'routesFunction': f.routesName,
+      'reexported': f.reexported,
+    },
+    'registerCalls': f.registerCalls,
+    'routesUses': f.routesUses,
+    'routePaths': f.routePaths.toList()..sort(),
+    'routeConstants': f.routeConstants,
+    'l10n': <String, Object?>{
+      'class': outputClass,
+      'generated': l10nGenerated,
+      'templateFound': arb.templateFound,
+      'locales': arb.locales,
+      'keys': keys,
+    },
+    'parts': f.parts,
+    'generatedErrors': f.generatedErrors,
+    'files': f.files,
+  };
+}
+
+/// The ARB files of the app: the keys of the template and of every locale.
+class _FcArb {
+  _FcArb(this.templateFound, this.templateKeys, this.byLocale);
+
+  final bool templateFound;
+  final Set<String> templateKeys;
+  final Map<String, Set<String>> byLocale;
+
+  List<String> get locales => byLocale.keys.toList()..sort();
+
+  static _FcArb read(String dir, String templateName) {
+    final Directory directory = Directory(dir);
+    final Map<String, Set<String>> byLocale = <String, Set<String>>{};
+    Set<String> template = <String>{};
+    bool found = false;
+    if (directory.existsSync()) {
+      final List<File> arbs = directory
+          .listSync()
+          .whereType<File>()
+          .where((File f) => f.path.endsWith('.arb'))
+          .toList()
+        ..sort((File a, File b) => a.path.compareTo(b.path));
+      for (final File file in arbs) {
+        Set<String> keys = <String>{};
+        String locale = p.basenameWithoutExtension(file.path);
+        final int underscore = locale.lastIndexOf('_');
+        if (underscore >= 0) locale = locale.substring(underscore + 1);
+        try {
+          final Object? json = jsonDecode(file.readAsStringSync());
+          if (json is Map<String, Object?>) {
+            keys = json.keys.where((String k) => !k.startsWith('@')).toSet();
+            final Object? declared = json['@@locale'];
+            if (declared is String && declared.isNotEmpty) locale = declared;
+          }
+        } on FormatException {
+          // An unreadable ARB file is farb's concern, not this check's.
+        }
+        byLocale[locale] = keys;
+        if (p.basename(file.path) == templateName) {
+          template = keys;
+          found = true;
+        }
+      }
+    }
+    return _FcArb(found, template, byLocale);
+  }
+}
+
+/// `part` directives (is the file there?) and analyzer errors that follow from
+/// out-of-date generated code, for one file of a feature.
+void _fcPartsAndErrors(
+  AppContext app,
+  ResolvedUnitResult result,
+  String file,
+  String rel,
+  _FcFacts owner,
+) {
+  for (final Directive directive in result.unit.directives) {
+    if (directive is! PartDirective) continue;
+    final String? uri = directive.uri.stringValue;
+    if (uri == null || uri.startsWith('dart:')) continue;
+    final String? path = uri.startsWith('package:') ? null : p.normalize(p.join(p.dirname(file), uri));
+    owner.parts.add(<String, Object?>{
+      'file': rel,
+      'uri': uri,
+      'exists': path == null ? true : File(path).existsSync(),
+      'generated': RegExp(r'\.[a-z_]+\.dart$').hasMatch(uri),
+    });
+  }
+  final bool inGeneratedFile = RegExp(r'\.[a-z_]+\.dart$').hasMatch(rel);
+  final bool hasGeneratedPart = owner.parts.any(
+    (Map<String, Object?> part) => part['file'] == rel && part['generated'] == true,
+  );
+  for (final Diagnostic d in result.diagnostics) {
+    if (d.severity != Severity.error) continue;
+    final String code = d.diagnosticCode.lowerCaseName;
+    final bool mentionsGenerated =
+        d.message.contains(r'_$') || d.message.contains('.freezed.dart') || d.message.contains('.g.dart');
+    if (!(inGeneratedFile ||
+        mentionsGenerated ||
+        (hasGeneratedPart && _fcGeneratedCodes.contains(code)))) {
+      continue;
+    }
+    owner.generatedErrors.add(<String, Object?>{
+      'file': rel,
+      'line': result.lineInfo.getLocation(d.offset).lineNumber,
+      'code': code,
+      'message': d.message,
+    });
+  }
+}
+
+class _FcVisitor extends RecursiveAstVisitor<void> {
+  _FcVisitor({
+    required this.unit,
+    required this.root,
+    required this.rel,
+    required this.state,
+    required this.owner,
+    required this.byRegisterKey,
+    required this.byRoutesKey,
+    required this.matcher,
+    required this.arb,
+    required this.isModuleFile,
+  });
+
+  final ResolvedUnitResult unit;
+  final String root;
+  final String rel;
+  final _FcState state;
+  final _FcFacts? owner;
+  final Map<String, _FcFacts> byRegisterKey;
+  final Map<String, _FcFacts> byRoutesKey;
+  final _TargetMatcher matcher;
+  final _FcArb arb;
+  final bool isModuleFile;
+
+  bool get _inFeatureSource => owner != null && !RegExp(r'\.[a-z_]+\.dart$').hasMatch(rel);
+
+  int _line(int offset) => unit.lineInfo.getLocation(offset).lineNumber;
+
+  /// The top-level function that contains [node], as a call-graph key.
+  String? _callerKey(AstNode node) {
+    for (AstNode? n = node; n != null; n = n.parent) {
+      if (n is FunctionDeclaration && n.parent is CompilationUnit) {
+        return '${unit.libraryElement.uri}#${n.name.lexeme}';
+      }
+    }
+    return null;
+  }
+
+  @override
+  void visitFunctionDeclaration(FunctionDeclaration node) {
+    if (node.parent is CompilationUnit &&
+        node.name.lexeme == 'setupServiceLocator' &&
+        rel == 'lib/core/di/service_locator.dart') {
+      state.setupKey = '${unit.libraryElement.uri}#setupServiceLocator';
+    }
+    super.visitFunctionDeclaration(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final Element? element = node.methodName.element;
+    if (element is TopLevelFunctionElement) {
+      final String key = _fcKey(element);
+      final String? caller = _callerKey(node);
+      if (caller != null) {
+        state.callEdges.putIfAbsent(caller, () => <String>{}).add(key);
+      }
+      final _FcFacts? register = byRegisterKey[key];
+      if (register != null && !(register == owner && isModuleFile)) {
+        final Map<String, Object?> entry = <String, Object?>{
+          'file': rel,
+          'line': _line(node.offset),
+          'caller': caller?.split('#').last,
+          'fromSetup': false,
+        };
+        register.registerCalls.add(entry);
+        state.registerCalls.add(_FcCall(register, entry, caller));
+      }
+      final _FcFacts? routes = byRoutesKey[key];
+      if (routes != null && !(routes == owner && isModuleFile)) {
+        final AstNode? parent = node.parent;
+        // A call whose result is dropped does not put the routes anywhere.
+        final bool used = parent != null && parent is! ExpressionStatement;
+        bool inRoutesArgument = false;
+        for (AstNode? n = node.parent; n != null; n = n.parent) {
+          if (n is NamedArgument && n.name.lexeme == 'routes') {
+            inRoutesArgument = true;
+            break;
+          }
+        }
+        routes.routesUses.add(<String, Object?>{
+          'file': rel,
+          'line': _line(node.offset),
+          'spread': parent is SpreadElement,
+          'used': used,
+          'inRoutesArgument': inRoutesArgument,
+        });
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    if (_inFeatureSource && node.constructorName.type.name.lexeme == 'GoRoute') {
+      for (final Argument argument in node.argumentList.arguments) {
+        if (argument is NamedArgument && argument.name.lexeme == 'path') {
+          final String? value = _stringValue(argument.argumentExpression);
+          if (value != null) owner!.routePaths.add(value);
+        }
+      }
+    }
+    super.visitInstanceCreationExpression(node);
+  }
+
+  String? _stringValue(Expression expression) {
+    if (expression is StringLiteral) return expression.stringValue;
+    final Element? element = expression is PrefixedIdentifier
+        ? expression.identifier.element
+        : expression is SimpleIdentifier
+        ? expression.element
+        : null;
+    if (element is GetterElement) {
+      return element.variable.computeConstantValue()?.toStringValue();
+    }
+    if (element is VariableElement) return element.computeConstantValue()?.toStringValue();
+    return null;
+  }
+
+  @override
+  void visitPrefixedIdentifier(PrefixedIdentifier node) {
+    if (_inFeatureSource && node.prefix.name == 'Routes') {
+      final Element? prefix = node.prefix.element;
+      final bool routesClass = prefix == null || (prefix is ClassElement && prefix.name == 'Routes');
+      if (routesClass) {
+        final Element? member = node.identifier.element;
+        String? value;
+        if (member is GetterElement) {
+          value = member.variable.computeConstantValue()?.toStringValue();
+        } else if (member is VariableElement) {
+          value = member.computeConstantValue()?.toStringValue();
+        }
+        owner!.routeConstants.add(<String, Object?>{
+          'name': node.identifier.name,
+          'file': rel,
+          'line': _line(node.offset),
+          'exists': member != null,
+          'value': value,
+        });
+      }
+    }
+    super.visitPrefixedIdentifier(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    if (_inFeatureSource && !node.inDeclarationContext() && !_fcNonKeys.contains(node.name)) {
+      final Element? element = node.element;
+      if (element != null) {
+        if (matcher.isTargetMember(element) &&
+            (element is GetterElement || element is MethodElement) &&
+            !((element as ExecutableElement).isStatic)) {
+          _addKey(node, resolved: true);
+        }
+      } else if (_receiverIsTarget(node)) {
+        _addKey(node, resolved: false);
+      }
+    }
+    super.visitSimpleIdentifier(node);
+  }
+
+  void _addKey(SimpleIdentifier node, {required bool resolved}) {
+    final String name = node.name;
+    final Map<String, Object?>? seen = owner!.l10nKeys[name];
+    if (seen != null) {
+      // A key that resolves anywhere is resolved; an unresolved use is kept
+      // when no resolved use exists.
+      if (resolved) seen['resolved'] = true;
+      return;
+    }
+    final List<String> missingIn = <String>[
+      for (final MapEntry<String, Set<String>> locale in arb.byLocale.entries)
+        if (!locale.value.contains(name)) locale.key,
+    ]..sort();
+    owner!.l10nKeys[name] = <String, Object?>{
+      'name': name,
+      'resolved': resolved,
+      'inTemplate': arb.templateKeys.contains(name),
+      'missingIn': missingIn,
+      'file': rel,
+      'line': _line(node.offset),
+    };
+  }
+
+  /// `x.key`, `x.key(...)` where x has the localization class (or a subtype of
+  /// it) as its static type: a member the class does not have. A `dynamic`
+  /// receiver proves nothing and is skipped.
+  bool _receiverIsTarget(SimpleIdentifier node) {
+    final AstNode? parent = node.parent;
+    DartType? type;
+    if (parent is PrefixedIdentifier && parent.identifier == node) {
+      type = parent.prefix.staticType;
+    } else if (parent is PropertyAccess && parent.propertyName == node) {
+      type = parent.realTarget.staticType;
+    } else if (parent is MethodInvocation && parent.methodName == node) {
+      type = parent.realTarget?.staticType;
+    }
+    if (type is! InterfaceType) return false;
+    return matcher.isTargetOrSubtype(type.element);
   }
 }
