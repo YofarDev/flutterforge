@@ -28,7 +28,11 @@ an app.
 
 Safety rules: a path is removed only when git ignores it and it holds no
 tracked file (outside a git repository only build/ and .dart_tool/ qualify).
-Symlinks are never followed or removed. A worktree with any change is kept.
+Symlinks are never followed or removed. A worktree with any change is kept
+(untracked files count whatever status.showUntrackedFiles says). --apply
+checks each worktree again just before removing it: a new change or a moved
+HEAD keeps it, with its branch and DerivedData, and git removes it without
+--force, so git itself refuses a tree that is not clean.
 """
 
 from __future__ import annotations
@@ -86,6 +90,11 @@ class Item:
     note: str = ""
     kind: str = "dir"  # dir | worktree | branch
     size: int = 0
+    # Worktrees: HEAD and branch seen when planning, re-checked before removal.
+    head: str = ""
+    branch: str = ""
+    # DerivedData of a worktree that goes: kept if that worktree is kept.
+    owner: Path | None = None
 
 
 @dataclass
@@ -101,6 +110,20 @@ class Plan:
 
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+
+
+def worktree_changes(path: Path) -> list[str] | None:
+    """Uncommitted and untracked changes (None when git fails).
+
+    Untracked files are asked for explicitly: a `status.showUntrackedFiles=no`
+    config would otherwise hide new work and let the worktree be planned clean.
+    Ignored files (build/, .dart_tool/) do not count.
+    """
+    status = git(path, "--no-optional-locks", "status", "--porcelain",
+                 "--untracked-files=all", "--ignore-submodules=none")
+    if status.returncode != 0:
+        return None
+    return [l for l in status.stdout.splitlines() if l.strip()]
 
 
 def is_git_repo(root: Path) -> bool:
@@ -268,11 +291,10 @@ def plan_worktrees(plan: Plan, idle_hours: float) -> set[Path]:
         if current == path.resolve() or path.resolve() in current.parents:
             plan.kept.append(f"{rel}: you are inside it")
             continue
-        status = git(path, "--no-optional-locks", "status", "--porcelain")
-        if status.returncode != 0:
+        changes = worktree_changes(path)
+        if changes is None:
             plan.kept.append(f"{rel}: git status failed")
             continue
-        changes = [l for l in status.stdout.splitlines() if l.strip()]
         if changes:
             plan.kept.append(f"{rel}: {len(changes)} uncommitted change(s)")
             continue
@@ -291,7 +313,7 @@ def plan_worktrees(plan: Plan, idle_hours: float) -> set[Path]:
             n = ahead.stdout.strip() if ahead.returncode == 0 else "?"
             note = f"branch {wt.branch} merged" if n == "0" else f"branch {wt.branch} kept, {n} commit(s) not in HEAD"
             freed_branches.append(wt.branch)
-        plan.items.append(Item("worktrees", path, note, kind="worktree"))
+        plan.items.append(Item("worktrees", path, note, kind="worktree", head=wt.head, branch=wt.branch or ""))
         gone.add(resolved)
     if stale:
         plan.notes.append(f"{stale} stale worktree entr{'y' if stale == 1 else 'ies'} will be pruned")
@@ -385,14 +407,16 @@ def plan_derived_data(plan: Plan, gone: set[Path], cats: set[str]) -> None:
     """Xcode DerivedData of this app (build) and of vanished worktrees (worktrees, else build)."""
     root = plan.root.resolve()
     for entry, ws in derived_data_entries():
-        under_gone = any(g == ws or g in ws.parents for g in gone)
+        owner = next((g for g in gone if g == ws or g in ws.parents), None)
+        under_gone = owner is not None
         if not (ws == root or root in ws.parents or under_gone):
             continue
         orphan = not ws.exists() or under_gone
         category = "worktrees" if orphan and "worktrees" in cats else "build"
         if category not in cats:
             continue
-        plan.items.append(Item(category, entry, ("orphan: " if orphan else "") + "DerivedData of " + label(root, ws)))
+        plan.items.append(Item(category, entry, ("orphan: " if orphan else "") + "DerivedData of " + label(root, ws),
+                               owner=owner))
 
 
 def derived_data_entries() -> list[tuple[Path, Path]]:
@@ -463,16 +487,52 @@ def report(plan: Plan) -> int:
     return total
 
 
+def changed_since_plan(item: Item) -> str | None:
+    """Why a planned worktree must now be kept, or None if it is as planned."""
+    changes = worktree_changes(item.path)
+    if changes is None:
+        return "git status failed"
+    if changes:
+        return f"changed since the plan ({len(changes)} change(s))"
+    head = git(item.path, "rev-parse", "HEAD")
+    ref = git(item.path, "symbolic-ref", "-q", "--short", "HEAD")
+    if head.returncode != 0 or ref.returncode not in (0, 1):
+        return "git could not read HEAD"
+    if head.stdout.strip() != item.head or ref.stdout.strip() != item.branch:
+        return "HEAD moved since the plan"
+    return None
+
+
 def apply(plan: Plan, pub_get: bool) -> bool:
     ok = True
     root = plan.root
+    # Worktrees first: one that is kept keeps its branch and DerivedData too.
+    kept_trees: set[Path] = set()
+    kept_branches: set[str] = set()
+    for item in plan.items:
+        if item.kind != "worktree":
+            continue
+        reason = changed_since_plan(item)
+        if reason is None:
+            git(root, "worktree", "unlock", str(item.path))
+            # No --force: git itself refuses a tree with changes or untracked files.
+            result = git(root, "worktree", "remove", str(item.path))
+            if result.returncode == 0:
+                continue
+            ok = False
+            reason = result.stderr.strip()
+            print(f"  failed: {display(plan, item)}: {reason}", file=sys.stderr)
+        else:
+            print(f"  kept {display(plan, item)}: {reason}")
+        kept_trees.add(item.path.resolve())
+        if item.branch:
+            kept_branches.add(item.branch)
     for item in plan.items:
         if item.kind == "worktree":
-            git(root, "worktree", "unlock", str(item.path))
-            result = git(root, "worktree", "remove", "--force", str(item.path))
-            if result.returncode != 0:
-                ok = False
-                print(f"  failed: {display(plan, item)}: {result.stderr.strip()}", file=sys.stderr)
+            continue
+        if item.kind == "branch" and item.path.as_posix() in kept_branches:
+            continue
+        if item.owner is not None and item.owner in kept_trees:
             continue
         if item.kind == "branch":
             result = git(root, "branch", "-d", item.path.as_posix())

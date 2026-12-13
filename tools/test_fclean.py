@@ -255,6 +255,48 @@ def test_dirty_or_recent_worktrees_are_kept(tmp_path, monkeypatch):
     assert dirty.exists() and untracked.exists() and recent.exists()
 
 
+def test_untracked_files_hidden_by_config_keep_the_worktree(tmp_path):
+    app = make_app(tmp_path)
+    sh(app, "git", "config", "status.showUntrackedFiles", "no")
+    wt = add_worktree(app, "agent-hidden")
+    (wt / "lib" / "draft.dart").write_text("// wip\n")
+    age(app, "agent-hidden", 10)
+    items, plan = planned(app, ["worktrees"])
+    assert items == set()
+    assert "agent-hidden: 1 uncommitted change(s)" in "\n".join(plan.kept)
+
+
+def test_change_between_plan_and_apply_keeps_worktree_branch_and_derived_data(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path)
+    wt = add_worktree(app, "agent-late")
+    (wt / "ios" / "Runner.xcworkspace").mkdir(parents=True)
+    age(app, "agent-late", 10)
+    dd = tmp_path / "DerivedData"
+    entry = derived(dd, "Runner-late", wt / "ios" / "Runner.xcworkspace")
+    monkeypatch.setenv("FCLEAN_DERIVED_DATA", str(dd))
+    items, plan = planned(app, ["worktrees"])
+    assert ("worktrees", wt) in items and ("worktrees", entry) in items
+    (wt / "lib" / "draft.dart").write_text("// written after the plan\n")
+    fclean.apply(plan, pub_get=False)
+    assert (wt / "lib" / "draft.dart").exists()
+    assert "worktree-agent-late" in branches(app)
+    assert entry.exists()
+    assert "changed since the plan" in capsys.readouterr().out
+
+
+def test_commit_between_plan_and_apply_keeps_the_worktree(tmp_path, capsys):
+    app = make_app(tmp_path)
+    wt = add_worktree(app, "agent-moved")
+    age(app, "agent-moved", 10)
+    _, plan = planned(app, ["worktrees"])
+    assert any(i.kind == "worktree" for i in plan.items)
+    commit_in(wt)
+    fclean.apply(plan, pub_get=False)
+    assert wt.exists()
+    assert "worktree-agent-moved" in branches(app)
+    assert "HEAD moved since the plan" in capsys.readouterr().out
+
+
 def test_status_check_does_not_touch_the_index(tmp_path):
     app = make_app(tmp_path)
     wt = add_worktree(app, "agent-b")

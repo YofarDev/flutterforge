@@ -24,12 +24,16 @@
 #     run separately: golden tests (paths are relative to the test file),
 #     files with library-level @TestOn/@Tags/@Timeout/@Skip/@OnPlatform, files
 #     with a `// ftest:isolate` line (state a shared isolate breaks, e.g. a
-#     full app boot that needs fresh plugins), and everything when a nested
-#     flutter_test_config.dart exists.
+#     full app boot that needs fresh plugins), files whose main() returns a
+#     Future (a shard cannot await it, so tests declared after an await would
+#     come too late), and everything when a nested flutter_test_config.dart
+#     exists.
 #     FORGE_TEST_AGGREGATE=0 restores one isolate per file;
 #   - FULL runs skip test/architecture_test.dart when lib/, pubspec.lock and
 #     the checker are unchanged since its last green run (stamp in
-#     .dart_tool/flutterforge/). It always runs on CI (CI=true) or with
+#     .dart_tool/flutterforge/). Only an unfiltered full run records that
+#     stamp: any option besides --reporter/--concurrency (--name, --tags, ...)
+#     may filter the gate out. It always runs on CI (CI=true) or with
 #     FORGE_ARCH_ALWAYS=1;
 #   - prints each compile error once (a broken file used to repeat it for
 #     every test file importing it), without flutter_tools stack frames and
@@ -71,6 +75,9 @@ fi
 HAS_REPORTER=false
 HAS_CONCURRENCY=false
 HAS_PATHS=false
+# Allowlist: any option not known to keep every test (reporter, concurrency)
+# may filter the architecture test out, so its green run proves nothing.
+STAMPABLE=true
 SLOWEST=""
 remaining=$#
 while [ "$remaining" -gt 0 ]; do
@@ -80,7 +87,7 @@ while [ "$remaining" -gt 0 ]; do
     --slowest=*) SLOWEST="${arg#--slowest=}" ;;
     -r|--reporter|--reporter=*) HAS_REPORTER=true; set -- "$@" "$arg" ;;
     -j|--concurrency|--concurrency=*|-j[0-9]*) HAS_CONCURRENCY=true; set -- "$@" "$arg" ;;
-    -*) set -- "$@" "$arg" ;;
+    -*) STAMPABLE=false; set -- "$@" "$arg" ;;
     *)
       # An existing path (relative to the current directory) scopes the run.
       if [ -e "$arg" ]; then
@@ -250,6 +257,14 @@ uses_golden_helper() {
   return 1
 }
 
+# A main() declared as returning a Future, or marked async, possibly over
+# several lines (newlines joined first). A false positive only costs one
+# extra isolate.
+returns_future_main() {
+  tr '\n' ' ' < "$1" | grep -Eq \
+    '(^|[^A-Za-z0-9_])Future[[:space:]]*(<[^>]*>)?[[:space:]]+main[[:space:]]*\(|(^|[^A-Za-z0-9_.])main[[:space:]]*\([^)]*\)[[:space:]]*async'
+}
+
 AGGREGATED=""
 STANDALONE=""
 for file in $ALL_FILES; do
@@ -258,6 +273,7 @@ for file in $ALL_FILES; do
     || grep -q 'matchesGoldenFile' "$file" \
     || uses_golden_helper "$file" \
     || grep -q '^// ftest:isolate' "$file" \
+    || returns_future_main "$file" \
     || grep -Eq '^@(TestOn|Tags|Timeout|Skip|OnPlatform)' "$file" \
     || ! grep -Eq '(^|[^A-Za-z0-9_])main *\( *\)' "$file"; then
     STANDALONE="$STANDALONE $file"
@@ -266,7 +282,10 @@ for file in $ALL_FILES; do
   fi
 done
 
+# "v2": stamps from before the filtered-run fix may be wrong; the format
+# change makes the first run after the upgrade run the gate.
 arch_fingerprint() {
+  printf 'v2 '
   {
     find lib -type f -name '*.dart' | LC_ALL=C sort | while IFS= read -r source; do
       cksum "$source"
@@ -374,7 +393,7 @@ fi
 STATUS=0
 # shellcheck disable=SC2086 # TARGETS holds plain test paths (no spaces)
 run_flutter_test "$@" $TARGETS || STATUS=$?
-if [ "$STATUS" -eq 0 ] && [ "$RUN_ARCH" = true ]; then
+if [ "$STATUS" -eq 0 ] && [ "$RUN_ARCH" = true ] && [ "$STAMPABLE" = true ]; then
   printf '%s\n' "$FINGERPRINT" > "$ARCH_STAMP"
 fi
 exit "$STATUS"

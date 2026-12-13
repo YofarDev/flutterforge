@@ -2180,6 +2180,44 @@ class TestFtestRuns(unittest.TestCase):
         self._ftest(CI="true")
         self.assertIn("test/architecture_test.dart", self._last_call())
 
+    def test_filtered_full_run_never_stamps_the_architecture_gate(self) -> None:
+        # --name narrows a full run: the architecture test is a target but may
+        # be filtered out, so a green exit proves nothing about it.
+        filtered = self._ftest("--name", "renders the loaded data")
+        self.assertEqual(filtered.returncode, 0, msg=fmt(filtered))
+        self.assertFalse((self.app / ".dart_tool" / "flutterforge" / "architecture.stamp").exists())
+        self._ftest()
+        self.assertIn("test/architecture_test.dart", self._last_call())
+
+    def test_old_format_stamp_forces_the_architecture_gate(self) -> None:
+        # Stamps written before the filtered-run fix may be wrong: the stamp
+        # format changed, so the first run after the upgrade runs the gate.
+        self._ftest()
+        stamp = self.app / ".dart_tool" / "flutterforge" / "architecture.stamp"
+        stamp.write_text(stamp.read_text().removeprefix("v2 "))
+        self._ftest()
+        self.assertIn("test/architecture_test.dart", self._last_call())
+
+    def test_future_returning_main_runs_in_its_own_isolate(self) -> None:
+        # The shard calls main() without awaiting it: a main that awaits before
+        # declaring tests would declare them after the run started.
+        files = {
+            "async_test.dart": "Future<void> main() async {}\n",
+            "split_test.dart": "Future<void>\nmain() async {\n}\n",
+            "arrow_test.dart": "Future<void> main() => Future<void>.value();\n",
+        }
+        for name, body in files.items():
+            (self.app / "test" / "core" / name).write_text(body)
+        result = self._ftest()
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        entry = "".join(
+            shard.read_text() for shard in (self.app / ".dart_tool" / "flutterforge").glob("shard_*_test.dart")
+        )
+        call = self._last_call()
+        for name in files:
+            self.assertNotIn(name, entry)
+            self.assertIn(f"test/core/{name}", call)
+
     def test_aggregation_can_be_disabled(self) -> None:
         self._ftest(FORGE_TEST_AGGREGATE="0")
         self.assertEqual(self._last_call(), ["test", "--concurrency=4", "--reporter", "failures-only"])
