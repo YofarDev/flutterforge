@@ -1,8 +1,8 @@
 # Plan: tooling wave 2 (after the review follow-ups)
 
 Status: 2026-12-13, revision 3. **Steps 0–11 are implemented on branch
-`tooling-wave-2`** (on top of `review-followups`); nothing is merged into
-`main`. Every step was verified in a generated app; steps 6, 8 and 9 had an
+`tooling-wave-2`** (on top of `review-followups`) and merged into `main`
+(fast-forward to `b9beb22`). Every step was verified in a generated app; steps 6, 8 and 9 had an
 independent review whose findings were fixed before merging. The benchmark
 measurement (step 11, "Measure") has not been run yet: it is a set of paid
 agent sessions and waits for the owner's go-ahead.
