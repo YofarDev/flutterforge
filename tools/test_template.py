@@ -1445,6 +1445,465 @@ class TestFstrInsertion(unittest.TestCase):
             self.assertEqual(en["update"], "Update")
 
 
+class TestFstrRename(unittest.TestCase):
+    """fstr.sh --rename: the plan comes from `dart run scripts/fdart.dart
+    l10n-refs` (faked here with canned JSON); the preview writes nothing, a
+    file changed since planning blocks every write, and a failure restores
+    only the files that still hold what the rename wrote."""
+
+    FAKE_DART_RENAME = """#!/bin/sh
+printf '%s\\n' "$@" >> "$FORGE_FAKE_LOG"
+echo '---' >> "$FORGE_FAKE_LOG"
+refs() {
+  cat "$FORGE_FAKE_REFS"
+  if [ -n "${FORGE_FAKE_REFS_TOUCH:-}" ]; then echo '// edited while planning' >> "$FORGE_FAKE_REFS_TOUCH"; fi
+}
+case "$1" in
+  --version) echo "Dart SDK version: ${FORGE_FAKE_DART_VERSION:-1.0.0}" ;;
+  compile)
+    if [ -n "${FORGE_FAKE_COMPILE_OK:-}" ]; then : > "$5"; exit 0; fi
+    exit 1 ;;
+  run) refs ;;
+  *.dill)
+    if [ -n "${FORGE_FAKE_SNAPSHOT_BROKEN:-}" ]; then echo 'Invalid SDK hash' >&2; exit 255; fi
+    refs ;;
+  analyze)
+    if [ -n "${FORGE_FAKE_ANALYZE_SAME:-}" ]; then
+      echo 'ERROR|COMPILE_TIME_ERROR|UNDEFINED_GETTER|lib/a.dart|1|1|5|Already broken'
+      exit 3
+    fi
+    if [ -n "${FORGE_FAKE_ANALYZE_SWAP:-}" ]; then
+      if [ -f "$FORGE_FAKE_ANALYZE_SWAP" ]; then
+        echo 'ERROR|COMPILE_TIME_ERROR|NON_ABSTRACT_CLASS_INHERITS_ABSTRACT_MEMBER|lib/a.dart|3|1|5|Missing concrete implementation'
+      else
+        : > "$FORGE_FAKE_ANALYZE_SWAP"
+        echo 'ERROR|COMPILE_TIME_ERROR|UNDEFINED_GETTER|lib/a.dart|2|1|5|The getter is not defined'
+      fi
+      exit 3
+    fi
+    if [ -n "${FORGE_FAKE_ANALYZE_AFTER:-}" ]; then
+      if [ -f "$FORGE_FAKE_ANALYZE_AFTER" ]; then
+        echo 'ERROR|COMPILE_TIME_ERROR|UNDEFINED_GETTER|lib/a.dart|1|1|5|The getter is not defined'
+        exit 3
+      fi
+      : > "$FORGE_FAKE_ANALYZE_AFTER"
+    fi ;;
+esac
+exit 0
+"""
+
+    FAKE_FLUTTER_RENAME = """#!/bin/sh
+printf '%s\\n' "$@" >> "$FORGE_FAKE_LOG"
+echo '---' >> "$FORGE_FAKE_LOG"
+if [ -n "${FORGE_FAKE_FLUTTER_INTERRUPT:-}" ] && [ ! -f "$FORGE_FAKE_LOG.interrupted" ]; then
+  : > "$FORGE_FAKE_LOG.interrupted"
+  kill -INT $PPID
+  sleep 1
+  exit 0
+fi
+if [ -n "${FORGE_FAKE_FLUTTER_FAIL:-}" ]; then
+  if [ -n "${FORGE_FAKE_FLUTTER_TOUCH:-}" ] && [ ! -f "$FORGE_FAKE_LOG.touched" ]; then
+    : > "$FORGE_FAKE_LOG.touched"
+    echo '// edited concurrently' >> "$FORGE_FAKE_FLUTTER_TOUCH"
+  fi
+  echo 'fake-flutter: simulated failure' >&2
+  exit 64
+fi
+exit 0
+"""
+
+    DART_SOURCE = (
+        "// \U0001F600 emoji before the references (2 UTF-16 units)\r\n"
+        "String a(L l) => l.hello + l.hello;\r\n"
+    )
+
+    def _make_app(self, parent: Path) -> Path:
+        app = parent / "rename_app"
+        l10n = app / "lib" / "core" / "l10n"
+        l10n.mkdir(parents=True)
+        (app / "scripts").mkdir()
+        (app / "scripts" / "fdart.dart").write_text("void main() {}\n")
+        (app / "l10n.yaml").write_text(
+            "arb-dir: lib/core/l10n\n"
+            "template-arb-file: app_localizations_en.arb\n"
+            "output-dir: lib/core/l10n/generated\n"
+        )
+        (app / "lib" / "a.dart").write_bytes(self.DART_SOURCE.encode("utf-8"))
+        arbs = {
+            "en": '{\n  "@@locale": "en",\n  "hello": "Hello",\n  "@hello": {"description": "d"},\n  "farewell": "Bye"\n}\n',
+            "fr": '{\n    "@@locale": "fr",\n    "hello": "Bonjour",\n    "farewell": "Au revoir"\n}',
+            "de": '{"@@locale": "de", "hello": "Hallo"}\n',
+            "es": '{"@@locale": "es"}\n',  # translation missing: nothing to rename
+        }
+        for lang, text in arbs.items():
+            (l10n / f"app_localizations_{lang}.arb").write_text(text)
+        return app
+
+    def _env(self, app: Path, parent: Path, **extra: str) -> dict:
+        bin_dir = parent / "fakebin"
+        bin_dir.mkdir(exist_ok=True)
+        for name, body in (("dart", self.FAKE_DART_RENAME), ("flutter", self.FAKE_FLUTTER_RENAME)):
+            tool = bin_dir / name
+            tool.write_text(body)
+            tool.chmod(0o755)
+        log = parent / "fake_tools.log"
+        log.touch()
+        refs = parent / "refs.json"
+        text = (app / "lib" / "a.dart").read_bytes().decode("utf-8")
+        edits = []
+        position = 0
+        while True:
+            index = text.find("hello", position)
+            if index < 0:
+                break
+            edits.append({
+                "file": "lib/a.dart",
+                "offset": len(text[:index].encode("utf-16-le")) // 2,
+                "length": 5, "line": 2, "col": index,
+            })
+            position = index + 5
+        refs.write_text(json.dumps({
+            "key": "hello",
+            "target": {"uri": "package:rename_app/core/l10n/generated/app_localizations.dart", "class": "AppLocalizations"},
+            "edits": edits,
+            "manual": [{"file": "lib/a.dart", "offset": 0, "line": 9, "col": 4, "kind": "dynamic-receiver", "text": "d.hello"}],
+        }))
+        env = dict(os.environ)
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["FORGE_FAKE_LOG"] = str(log)
+        env["FORGE_FAKE_REFS"] = str(refs)
+        for name in ("FORGE_FAKE_FLUTTER_FAIL", "FORGE_FAKE_FLUTTER_TOUCH", "FORGE_FAKE_REFS_TOUCH",
+                     "FORGE_FAKE_ANALYZE_AFTER", "FSTR_RENAME_HOOK_BEFORE_WRITE", "FORGE_FAKE_COMPILE_OK",
+                     "FORGE_FAKE_SNAPSHOT_BROKEN", "FORGE_FAKE_ANALYZE_SAME", "FORGE_FAKE_ANALYZE_SWAP",
+                     "FORGE_FAKE_FLUTTER_INTERRUPT", "FORGE_FAKE_DART_VERSION"):
+            env.pop(name, None)
+        env.update(extra)
+        return env
+
+    def _run(self, app: Path, env: dict, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "fstr.sh"), "--rename", "hello", "greeting", *args, str(app)],
+            cwd=str(app), env=env, capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+        )
+
+    def _snapshot(self, app: Path) -> dict[str, bytes]:
+        return {
+            path.relative_to(app).as_posix(): path.read_bytes()
+            for path in sorted(app.rglob("*"))
+            if path.is_file() and ".dart_tool" not in path.parts
+        }
+
+    def _invocations(self, parent: Path) -> list[list[str]]:
+        return read_invocations(parent / "fake_tools.log")
+
+    def test_preview_lists_the_edits_and_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent)
+            before = self._snapshot(app)
+            result = self._run(app, env)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertEqual(self._snapshot(app), before)
+            for expected in ("app_localizations_en.arb", "app_localizations_fr.arb", "app_localizations_de.arb",
+                             "lib/a.dart:2:", "To check by hand", "[dynamic-receiver]"):
+                self.assertIn(expected, result.stdout)
+            self.assertNotIn("app_localizations_es.arb", result.stdout)
+            self.assertFalse(any(call[:1] == ["gen-l10n"] for call in self._invocations(parent)))
+
+    def test_apply_renames_every_locale_and_the_dart_references(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent)
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("FSTR ok renamed=hello->greeting arb_files=3 dart_edits=2", result.stdout)
+            after = self._snapshot(app)
+            l10n = "lib/core/l10n/"
+            # Formatting is preserved: only the key literals change.
+            self.assertEqual(
+                after[l10n + "app_localizations_en.arb"].decode(),
+                before[l10n + "app_localizations_en.arb"].decode()
+                .replace('"hello"', '"greeting"').replace('"@hello"', '"@greeting"'),
+            )
+            self.assertEqual(
+                after[l10n + "app_localizations_fr.arb"].decode(),
+                before[l10n + "app_localizations_fr.arb"].decode().replace('"hello"', '"greeting"'),
+            )
+            self.assertEqual(after[l10n + "app_localizations_de.arb"], before[l10n + "app_localizations_de.arb"].replace(b'"hello"', b'"greeting"'))
+            self.assertEqual(after[l10n + "app_localizations_es.arb"], before[l10n + "app_localizations_es.arb"])
+            self.assertEqual(
+                after["lib/a.dart"].decode(),
+                self.DART_SOURCE.replace("l.hello", "l.greeting"),
+            )
+            self.assertIn("[dynamic-receiver]", result.stdout)
+            self.assertIn(["gen-l10n"], self._invocations(parent))
+
+    def test_collision_refuses_and_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            fr = app / "lib/core/l10n/app_localizations_fr.arb"
+            fr.write_text(fr.read_text().replace('"farewell"', '"@greeting": {}, "farewell"'))
+            env = self._env(app, parent)
+            before = self._snapshot(app)
+            for flags in ((), ("--apply",)):
+                result = self._run(app, env, *flags)
+                self.assertEqual(result.returncode, 1, msg=fmt(result))
+                self.assertIn("already exists", result.stderr)
+                self.assertIn("app_localizations_fr.arb", result.stderr)
+                self.assertEqual(self._snapshot(app), before)
+
+    def test_file_changed_during_planning_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent, FORGE_FAKE_REFS_TOUCH=str(app / "lib/a.dart"))
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("changed while the plan was computed", result.stderr)
+            after = self._snapshot(app)
+            self.assertEqual(
+                after.pop("lib/a.dart"), before.pop("lib/a.dart") + b"// edited while planning\n"
+            )
+            self.assertEqual(after, before)
+
+    def test_file_changed_between_planning_and_writing_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            hook = f"echo '// edited in the window' >> '{app / 'lib/core/l10n/app_localizations_fr.arb'}'"
+            env = self._env(app, parent, FSTR_RENAME_HOOK_BEFORE_WRITE=hook)
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("app_localizations_fr.arb changed since the plan", result.stderr)
+            after = self._snapshot(app)
+            fr = "lib/core/l10n/app_localizations_fr.arb"
+            self.assertEqual(after.pop(fr), before.pop(fr) + b"// edited in the window\n")
+            self.assertEqual(after, before)
+            self.assertNotIn(["gen-l10n"], self._invocations(parent))
+
+    def test_gen_l10n_failure_restores_every_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent, FORGE_FAKE_FLUTTER_FAIL="1")
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("gen-l10n", result.stderr)
+            self.assertEqual(self._snapshot(app), before)
+
+    def test_gen_l10n_failure_leaves_a_concurrently_edited_file_alone(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(
+                app, parent,
+                FORGE_FAKE_FLUTTER_FAIL="1", FORGE_FAKE_FLUTTER_TOUCH=str(app / "lib/a.dart"),
+            )
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("Left alone", result.stderr)
+            self.assertIn("lib/a.dart", result.stderr)
+            after = self._snapshot(app)
+            # Someone else's edit on top of the rename is never overwritten.
+            self.assertEqual(
+                after.pop("lib/a.dart").decode(),
+                self.DART_SOURCE.replace("l.hello", "l.greeting") + "// edited concurrently\n",
+            )
+            before.pop("lib/a.dart")
+            self.assertEqual(after, before, "the other files are restored")
+
+    def test_new_analyzer_errors_restore_the_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent, FORGE_FAKE_ANALYZE_AFTER=str(parent / "analyzed_once"))
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("new error", result.stderr)
+            self.assertEqual(self._snapshot(app), before)
+
+    def _gen_l10n_calls(self, parent: Path) -> int:
+        return sum(1 for call in self._invocations(parent) if call == ["gen-l10n"])
+
+    def test_gen_l10n_is_rerun_after_a_failure_when_only_a_dart_file_was_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(
+                app, parent,
+                FORGE_FAKE_FLUTTER_FAIL="1", FORGE_FAKE_FLUTTER_TOUCH=str(app / "lib/a.dart"),
+            )
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("Left alone", result.stderr)
+            # Every ARB file is back, so the generated class is regenerated.
+            self.assertEqual(self._gen_l10n_calls(parent), 2)
+
+    def test_gen_l10n_is_not_rerun_when_an_arb_file_was_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            fr = app / "lib/core/l10n/app_localizations_fr.arb"
+            env = self._env(app, parent, FORGE_FAKE_FLUTTER_FAIL="1", FORGE_FAKE_FLUTTER_TOUCH=str(fr))
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("app_localizations_fr.arb", result.stderr)
+            self.assertEqual(self._gen_l10n_calls(parent), 1)
+
+    def test_a_new_error_cannot_hide_behind_a_fixed_one(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            # One error before, one error after: same count, different error.
+            env = self._env(app, parent, FORGE_FAKE_ANALYZE_SWAP=str(parent / "swap"))
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("1 new error", result.stderr)
+            self.assertIn("NON_ABSTRACT_CLASS_INHERITS_ABSTRACT_MEMBER", result.stderr)
+            self.assertEqual(self._snapshot(app), before)
+
+    def test_errors_that_were_already_there_do_not_fail_the_rename(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent, FORGE_FAKE_ANALYZE_SAME="1")
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("FSTR ok renamed=hello->greeting", result.stdout)
+
+    def test_snapshot_is_rebuilt_when_the_dart_sdk_changes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            snapshot = app / ".dart_tool/flutterforge/fdart.dill"
+
+            def compiles() -> int:
+                return sum(1 for call in self._invocations(parent) if call[:1] == ["compile"])
+
+            env = self._env(app, parent, FORGE_FAKE_COMPILE_OK="1", FORGE_FAKE_DART_VERSION="3.10.0")
+            self.assertEqual(self._run(app, env).returncode, 0)
+            self.assertTrue(snapshot.exists())
+            self.assertEqual(compiles(), 1)
+            self.assertEqual(self._run(app, env).returncode, 0)
+            self.assertEqual(compiles(), 1, "same SDK, same sources: the snapshot is reused")
+            env["FORGE_FAKE_DART_VERSION"] = "3.11.0"
+            self.assertEqual(self._run(app, env).returncode, 0)
+            self.assertEqual(compiles(), 2, "another SDK: the snapshot is rebuilt")
+            self.assertEqual(list(snapshot.parent.glob("*.tmp-*")), [])
+
+    def test_unusable_snapshot_is_dropped_and_dart_run_is_used(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent, FORGE_FAKE_COMPILE_OK="1", FORGE_FAKE_SNAPSHOT_BROKEN="1")
+            result = self._run(app, env)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertFalse((app / ".dart_tool/flutterforge/fdart.dill").exists())
+            self.assertIn(["run", "scripts/fdart.dart", "l10n-refs", "hello", "--json"], self._invocations(parent))
+
+    def test_arb_edited_during_planning_is_noticed_when_output_dir_is_the_arb_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            (app / "l10n.yaml").write_text(
+                "arb-dir: lib/core/l10n\n"
+                "template-arb-file: app_localizations_en.arb\n"
+                "output-dir: lib/core/l10n\n"
+            )
+            # Hand-written Dart in that folder is hashed; generated files are not.
+            (app / "lib/core/l10n/helper.dart").write_text("// helper\n")
+            (app / "lib/core/l10n/app_localizations.dart").write_text("// generated\n")
+            fr = app / "lib/core/l10n/app_localizations_fr.arb"
+            env = self._env(app, parent, FORGE_FAKE_REFS_TOUCH=str(fr))
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("changed while the plan was computed", result.stderr)
+            after = self._snapshot(app)
+            key = "lib/core/l10n/app_localizations_fr.arb"
+            self.assertEqual(after.pop(key), before.pop(key) + b"// edited while planning\n")
+            self.assertEqual(after, before)
+
+    def test_integration_test_folder_is_hashed_and_analyzed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            (app / "integration_test").mkdir()
+            probe = app / "integration_test" / "flow_test.dart"
+            probe.write_text("void main() {}\n")
+            env = self._env(app, parent, FORGE_FAKE_REFS_TOUCH=str(probe))
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("changed while the plan was computed", result.stderr)
+            env = self._env(app, parent)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            analyze = [call for call in self._invocations(parent) if call[:1] == ["analyze"]]
+            self.assertTrue(analyze and all("integration_test" in call for call in analyze), analyze)
+
+    def test_failure_keeps_the_backups_with_an_index(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent, FORGE_FAKE_FLUTTER_FAIL="1")
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertEqual(self._snapshot(app), before)
+            match = re.search(r"kept in (\S+)", result.stderr)
+            self.assertIsNotNone(match, result.stderr)
+            backups = Path(match.group(1))
+            try:
+                index = json.loads((backups / "index.json").read_text())
+                self.assertEqual(
+                    {Path(path).relative_to(app).as_posix() for path in index},
+                    {key for key in before if key.endswith((".arb", "a.dart")) and "l10n.yaml" not in key
+                     and not key.endswith("es.arb")},
+                )
+                for path, name in index.items():
+                    self.assertEqual((backups / name).read_bytes(), before[Path(path).relative_to(app).as_posix()])
+            finally:
+                shutil.rmtree(backups, ignore_errors=True)
+
+    def test_interrupt_restores_the_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent, FORGE_FAKE_FLUTTER_INTERRUPT="1")
+            before = self._snapshot(app)
+            result = self._run(app, env, "--apply")
+            self.assertNotEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("interrupted", result.stderr)
+            self.assertEqual(self._snapshot(app), before)
+            match = re.search(r"kept in (\S+)", result.stderr)
+            self.assertIsNotNone(match, result.stderr)
+            shutil.rmtree(match.group(1), ignore_errors=True)
+
+    def test_invalid_new_key_is_refused_before_anything_runs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_rename_") as raw:
+            parent = Path(raw).resolve()
+            app = self._make_app(parent)
+            env = self._env(app, parent)
+            for new in ("Greeting", "new", "of", "with-dash"):
+                with self.subTest(new=new):
+                    result = subprocess.run(
+                        ["bash", str(REPO_ROOT / "scripts" / "fstr.sh"), "--rename", "hello", new, str(app)],
+                        cwd=str(app), env=env, capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+                    )
+                    self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertEqual(self._invocations(parent), [])
+
+
 class TestFimpPreviewFirst(unittest.TestCase):
     """fimp.sh contract: preview by default, --apply repairs and verifies.
 
@@ -1877,6 +2336,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "fclean.py",
         "fdeps.py",
         "flayout.py",
+        "fdart.dart",
         "render_feature.py",
         "fwire.py",
         "feature_templates",
@@ -4526,6 +4986,107 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
         result = analyze_compile_blocks([broken], self.app, "smoke_app")
         self.assertNotEqual(result.returncode, 0, msg=fmt(result))
         self.assertIn("missingName", result.stdout)
+
+    def test_13_fstr_rename_resolves_references_with_the_analyzer(self) -> None:
+        """tools/fdart_tests/: getter, method with a placeholder, tear-off,
+        l10n as local variable / of(context) / field / generated subclass; a
+        second AppLocalizations class stays untouched and a dynamic receiver
+        is listed, never edited. After --apply the analyzer is clean and the
+        app's tests pass."""
+        fixture = REPO_ROOT / "tools" / "fdart_tests" / "fixture"
+        l10n_dir = self.app / "lib" / "core" / "l10n"
+        arb_before = {path: path.read_bytes() for path in l10n_dir.glob("*.arb")}
+        added = [self.app / "lib" / "fdart_fixture", self.app / "test" / "fdart_fixture_test.dart"]
+        try:
+            for source in sorted(fixture.rglob("*.dart")):
+                target = self.app / source.relative_to(fixture)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(source.read_text().replace("__APP__", "smoke_app"))
+            result = run_command(
+                ["bash", "scripts/fstr.sh", "fixtureTitle", "Titre fixture", "Fixture title",
+                 "fixtureCount", "{count} objets fixture", "{count} fixture items",
+                 "fixtureUnused", "Inutilise", "Unused"],
+                cwd=self.app, timeout=SLOW_TIMEOUT,
+            )
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+
+            usage = self.app / "lib" / "fdart_fixture" / "fixture_usage.dart"
+            before = usage.read_text()
+            preview = run_command(
+                ["bash", "scripts/fstr.sh", "--rename", "fixtureTitle", "fixtureHeading"],
+                cwd=self.app, timeout=SLOW_TIMEOUT,
+            )
+            self.assertEqual(preview.returncode, 0, msg=fmt(preview))
+            self.assertEqual(usage.read_text(), before, "the preview writes nothing")
+            self.assertIn("Dart edits (7 in 2 file(s))", preview.stdout)
+            self.assertIn("[dynamic-receiver]", preview.stdout)
+            self.assertIn("[string-literal]", preview.stdout)
+
+            # The unused key has no Dart reference at all: it must still rename.
+            for old, new, edits in (
+                ("fixtureUnused", "fixtureSpare", 0),
+                ("fixtureTitle", "fixtureHeading", 7),
+                ("fixtureCount", "fixtureTotal", 6),
+            ):
+                applied = run_command(
+                    ["bash", "scripts/fstr.sh", "--rename", old, new, "--apply"],
+                    cwd=self.app, timeout=SLOW_TIMEOUT,
+                )
+                self.assertEqual(applied.returncode, 0, msg=fmt(applied))
+                self.assertIn(f"FSTR ok renamed={old}->{new} arb_files=2 dart_edits={edits}", applied.stdout)
+
+            # A key edited into the ARB files by hand, with no gen-l10n run: the
+            # generated class lacks it, so the rename refuses and writes nothing.
+            for path in l10n_dir.glob("*.arb"):
+                data = json.loads(path.read_text())
+                data["fixtureStale"] = "x"
+                path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            stale_before = {path: path.read_bytes() for path in l10n_dir.glob("*.arb")}
+            stale = run_command(
+                ["bash", "scripts/fstr.sh", "--rename", "fixtureStale", "fixtureFresh", "--apply"],
+                cwd=self.app, timeout=SLOW_TIMEOUT,
+            )
+            self.assertEqual(stale.returncode, 1, msg=fmt(stale))
+            self.assertIn("fcodegen.sh --l10n", stale.stderr)
+            self.assertEqual({path: path.read_bytes() for path in l10n_dir.glob("*.arb")}, stale_before)
+            for path in l10n_dir.glob("*.arb"):
+                data = json.loads(path.read_text())
+                del data["fixtureStale"]
+                path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+            after = usage.read_text()
+            self.assertIn("l10n.fixtureHeading", after)
+            self.assertIn("AppLocalizations.of(context).fixtureTotal(2)", after)
+            self.assertIn("get countTearOff => l10n.fixtureTotal;", after)
+            self.assertIn("AppLocalizationsEn().fixtureHeading", after)
+            # The second AppLocalizations class and the by-hand references stay.
+            self.assertIn("o.fixtureTitle + o.fixtureCount(1)", after)
+            self.assertIn("d.fixtureTitle as String", after)
+            self.assertIn("'fixtureTitle'", after)
+            # The test double outside the generated folder follows the key.
+            double = (self.app / "test" / "fdart_fixture_test.dart").read_text()
+            self.assertIn("String get fixtureHeading => 'stub title';", double)
+            self.assertIn("String fixtureTotal(Object count) =>", double)
+            other = (self.app / "lib" / "fdart_fixture" / "other_localizations.dart").read_text()
+            self.assertEqual(
+                other, (fixture / "lib" / "fdart_fixture" / "other_localizations.dart").read_text()
+            )
+            analyzed = run_command(["dart", "analyze", "lib", "test"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(analyzed.returncode, 0, msg=fmt(analyzed))
+            tested = run_command(
+                ["flutter", "test", "--reporter", "failures-only", "test/fdart_fixture_test.dart"],
+                cwd=self.app, timeout=SLOW_TIMEOUT,
+            )
+            self.assertEqual(tested.returncode, 0, msg=fmt(tested))
+        finally:
+            for path in added:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                elif path.exists():
+                    path.unlink()
+            for path, content in arb_before.items():
+                path.write_bytes(content)
+            run_command(["flutter", "gen-l10n"], cwd=self.app, timeout=SLOW_TIMEOUT)
 
     def test_20_project_rerun_preserves_edits_and_exits_nonzero(self) -> None:
         self.assertEqual(self.create_result.returncode, 0, msg=fmt(self.create_result))

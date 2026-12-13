@@ -185,6 +185,8 @@ const List<String> shippedScriptAssets = <String>[
   'scripts/internal/git_changes.py',
   'scripts/internal/icu.py',
   'scripts/internal/arb.py',
+  'scripts/internal/rename.py',
+  'scripts/fdart.dart',
   'scripts/render_feature.py',
   'scripts/fwire.py',
   'scripts/feature_templates/barrel.dart.tpl',

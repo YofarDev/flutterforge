@@ -13,6 +13,11 @@
 # --update changes the text of keys that already exist in both files, keeping
 # their position and @key metadata. It is a flag, not a word: a key may be
 # named "update".
+#
+# --rename <old> <new> [--apply] [projectPath] renames a key in EVERY ARB file
+# and in the Dart code (references resolved by the analyzer through
+# scripts/fdart.dart). Without --apply it prints the exact edit list and writes
+# nothing; see scripts/internal/rename.py.
 
 set -e
 
@@ -37,11 +42,37 @@ usage() {
     echo "  enString    - English translation"
     echo "  projectPath - Flutter project (defaults to the current directory)"
     echo "  --update    - change existing keys (FR and EN) instead of adding new ones"
+    echo "  --rename old new [--apply] [projectPath]"
+    echo "              - rename a key everywhere (preview by default; --apply writes)"
     echo ""
     echo "Example:"
     echo "  fstr.sh myNewKey \"Bonjour\" \"Hello\""
     echo "  fstr.sh titleKey \"Titre\" \"Title\" bodyKey \"Corps\" \"Body\""
 }
+if [ "${1:-}" = "--rename" ]; then
+    shift
+    RENAME_APPLY=""
+    RENAME_ARGS=()
+    for arg in "$@"; do
+        if [ "$arg" = "--apply" ]; then
+            RENAME_APPLY="--apply"
+        else
+            RENAME_ARGS+=("$arg")
+        fi
+    done
+    if [ ${#RENAME_ARGS[@]} -lt 2 ] || [ ${#RENAME_ARGS[@]} -gt 3 ]; then
+        usage
+        exit 1
+    fi
+    RENAME_ROOT="${RENAME_ARGS[2]:-.}"
+    RENAME_ROOT=$(cd "$RENAME_ROOT" 2>/dev/null && pwd) || {
+        echo -e "${RED}Error: Project path '${RENAME_ARGS[2]:-.}' does not exist${NC}"
+        exit 1
+    }
+    RENAME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    exec uv run --no-project --with 'pyyaml>=6' python "$RENAME_DIR/internal/rename.py" \
+        "$RENAME_ROOT" "${RENAME_ARGS[0]}" "${RENAME_ARGS[1]}" $RENAME_APPLY
+fi
 MODE=add
 if [ "${1:-}" = "--update" ]; then
     MODE=update
@@ -135,28 +166,16 @@ def kinds_of(key, label, value):
 def describe(kinds):
     return ", ".join(f"{n} ({k})" for n, k in sorted(kinds.items())) or "none"
 
-# Dart reserved words, Object members, and members of the generated
-# AppLocalizations class: a getter with one of these names breaks compilation.
-RESERVED_KEYS = set("""
-assert break case catch class const continue default do else enum extends false
-final finally for if in is new null rethrow return super switch this throw true
-try var void while with
-hashCode runtimeType toString noSuchMethod
-localeName of delegate supportedLocales localizationsDelegates
-""".split())
-
 seen = set()
 new_kinds = {}
 for key, fr_value, en_value in triples:
     # Key must be a valid Dart identifier (gen-l10n generates a getter from it)
-    if not re.fullmatch(r"[a-z][a-zA-Z0-9]*", key):
-        fail(f"Key '{key}' must be lowerCamelCase (e.g., dashboardWelcome).")
+    problem = arbio.key_error(key)
+    if problem:
+        fail(problem)
     if key in seen:
         fail(f"Key '{key}' is given twice.")
     seen.add(key)
-    if key in RESERVED_KEYS:
-        fail(f"Key '{key}' is a Dart reserved word or a member of the generated "
-             f"AppLocalizations class; choose another name.")
     # FR and EN must parse and use identical arguments (name and kind), or
     # gen-l10n will fail later
     fr_kinds = kinds_of(key, "FR", fr_value)

@@ -7,6 +7,30 @@ l10n_settings, which imports PyYAML lazily.
 
 import json
 import os
+import re
+
+
+KEY_RE = re.compile(r"[a-z][a-zA-Z0-9]*")
+
+# Dart reserved words, Object members, and members of the generated
+# AppLocalizations class: a getter with one of these names breaks compilation.
+RESERVED_KEYS = frozenset("""
+assert break case catch class const continue default do else enum extends false
+final finally for if in is new null rethrow return super switch this throw true
+try var void while with
+hashCode runtimeType toString noSuchMethod
+localeName of delegate supportedLocales localizationsDelegates
+""".split())
+
+
+def key_error(key):
+    """Why `key` cannot name a localization key, or None when it can."""
+    if not KEY_RE.fullmatch(key):
+        return "Key '%s' must be lowerCamelCase (e.g., dashboardWelcome)." % key
+    if key in RESERVED_KEYS:
+        return ("Key '%s' is a Dart reserved word or a member of the generated "
+                "AppLocalizations class; choose another name." % key)
+    return None
 
 
 class SettingsError(Exception):
@@ -48,7 +72,8 @@ def load_strict(path):
 def l10n_settings(root):
     """Settings from <root>/l10n.yaml with gen-l10n defaults.
 
-    Returns {"arb_dir", "template", "relax", "escaping"}; raises SettingsError.
+    Returns {"arb_dir", "template", "output_dir", "output_file", "relax",
+    "escaping"}; output_dir is None when l10n.yaml sets none. Raises SettingsError.
     """
     import yaml
 
@@ -69,6 +94,8 @@ def l10n_settings(root):
     return {
         "arb_dir": arb_dir,
         "template": template,
+        "output_dir": settings.get("output-dir"),
+        "output_file": settings.get("output-localization-file") or "app_localizations.dart",
         "relax": settings.get("relax-syntax", False) is True,
         "escaping": settings.get("use-escaping", False) is True,
     }
