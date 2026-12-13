@@ -390,6 +390,18 @@ while [ "$i" -lt "$FEATURE_COUNT" ]; do
         F_PASCAL[$i]="$pascal"
         F_CAMEL[$i]="$camel"
 
+        # Two different snake_case names can give the same camelCase/PascalCase
+        # identifiers ('step_2' and 'step2' are both Routes.step2, step2Title...).
+        j=0
+        while [ "$j" -lt "$i" ]; do
+            if [ "${F_CAMEL[$j]}" = "$camel" ] && [ "${F_SNAKE[$j]}" != "$snake" ]; then
+                err "'$snake' and '${F_SNAKE[$j]}' produce the same identifiers ($camel):"
+                err "the route constant, DI function and localization keys would collide."
+                ok=false
+            fi
+            j=$((j + 1))
+        done
+
         # Localization keys the generated screen references; fstr.sh refuses keys
         # that already exist, but only AFTER publishing: check the ARB files now.
         second_key="${camel}Data"
@@ -567,6 +579,9 @@ queue_feature() {
     fi
     # The keys the screen references, added in ONE fstr call after publication.
     L10N_ARGS+=("$L10N_TITLE_KEY" "$L10N_TITLE_FR" "$L10N_TITLE_EN" "$L10N_SECOND_KEY" "$L10N_SECOND_FR" "$L10N_SECOND_EN")
+    # The same keys per feature, for the report of a publication that stops partway.
+    printf '%s\t%s\t%s\t%s\n' "$FEATURE_SNAKE" "$L10N_TITLE_KEY" "$L10N_TITLE_FR" "$L10N_TITLE_EN" >> "$STAGE_ROOT/l10n.tsv"
+    printf '%s\t%s\t%s\t%s\n' "$FEATURE_SNAKE" "$L10N_SECOND_KEY" "$L10N_SECOND_FR" "$L10N_SECOND_EN" >> "$STAGE_ROOT/l10n.tsv"
 
     local STAGE_LIB="$STAGE_ROOT/f$idx/lib/features/$FEATURE_SNAKE"
     local STAGE_TEST="$STAGE_ROOT/f$idx/test/features/$FEATURE_SNAKE"
@@ -740,7 +755,7 @@ fi
 # report (one line per feature) is printed on success; on an I/O error it
 # prints what is in place, per feature, and fails.
 
-PUBLISH_ARGS=(publish --app "$APP_ROOT" --stage "$STAGE_ROOT" --project "$PROJECT_NAME" --log "$FOUT_LOG")
+PUBLISH_ARGS=(publish --app "$APP_ROOT" --stage "$STAGE_ROOT" --project "$PROJECT_NAME" --log "$FOUT_LOG" --l10n-file "$STAGE_ROOT/l10n.tsv")
 i=0
 while [ "$i" -lt "$FEATURE_COUNT" ]; do
     PUBLISH_ARGS+=(--feature "${F_SNAKE[$i]},${F_PASCAL[$i]},${F_CAMEL[$i]},$([ "${F_SCREEN[$i]}" = true ] && echo 1 || echo 0)")

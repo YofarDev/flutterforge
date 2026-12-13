@@ -1273,7 +1273,15 @@ class TestFgenBatch(unittest.TestCase):
             self.assertIn("published, only partly wired", report["authentication"])
             self.assertIn("lib/core/router/app_router.dart: replace failed", report["authentication"])
             self.assertIn("lib/core/router/route_constants.dart: not replaced", report["settings"])
-            self.assertIn("Next: ./scripts/fgen.sh --check", result.stderr)
+            self.assertEqual(lines[-2], "Next: ./scripts/fgen.sh --check")
+            # Nothing can read as complete: the keys and the model code are missing.
+            for name in ("onboarding", "authentication", "settings"):
+                self.assertTrue(report[name].endswith(", keys missing"), msg=report[name])
+            self.assertIn("Published features lack their localization keys", result.stderr)
+            self.assertIn('Re-run: bash scripts/fstr.sh onboardingTitle "Exemple Onboarding" "Onboarding example" '
+                          'onboardingBody', result.stderr)
+            self.assertIn('settingsData "Données : {name}" "Data: {name}"', result.stderr)
+            self.assertIn("Re-run: ./scripts/fcodegen.sh --models", result.stderr)
             # The report matches the disk: directories published, DI file wired,
             # the router and everything after it untouched.
             for name in ("onboarding", "authentication", "settings"):
@@ -1319,6 +1327,13 @@ class TestFgenBatch(unittest.TestCase):
             self.assertTrue(report["authentication"].startswith("✗"), msg=report["authentication"])
             self.assertIn("not published", report["authentication"])
             self.assertEqual(report["settings"], "○ settings        not published")
+            # Only the published feature's keys are offered; it is screen-only,
+            # so there is no model code to generate.
+            self.assertTrue(report["onboarding"].endswith(", keys missing"), msg=report["onboarding"])
+            self.assertIn('Re-run: bash scripts/fstr.sh onboardingTitle "Exemple Onboarding"', result.stderr)
+            self.assertNotIn("authenticationTitle", result.stderr)
+            self.assertNotIn("fcodegen", result.stderr)
+            self.assertEqual(result.stderr.splitlines()[-2], "Next: ./scripts/fgen.sh --check")
             self.assertEqual({rel: (app / rel).read_bytes() for rel in self.WIRING_FILES}, before_wiring)
             self.assertTrue((app / "lib/features/onboarding").is_dir())
             self.assertFalse((app / "lib/features/settings").exists())
@@ -1445,6 +1460,149 @@ class TestFgenBatch(unittest.TestCase):
             self.assertIn("Re-run: ./scripts/fcodegen.sh --models", result.stderr)
             self.assertEqual(result.stderr.splitlines()[-2], "Next: ./scripts/fgen.sh --check")
             self.assertTrue((app / "lib/features/shop").is_dir())
+
+    # -- review findings --------------------------------------------------------------
+
+    def test_names_with_the_same_camel_case_identifiers_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            before = self.source_snapshot(app)
+            result, _ = self.batch(app, parent, "features:\n  - name: step2\n  - name: step_2\n  - name: other\n")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("'step_2' and 'step2' produce the same identifiers (step2)", result.stderr)
+            self.assertEqual(self.source_snapshot(app), before)
+
+    def test_repeated_yaml_keys_are_refused(self) -> None:
+        cases = (
+            "features:\n  - name: a\nfeatures:\n  - name: b\n",
+            "features:\n  - name: a\n    dto: true\n    dto: false\n",
+        )
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            before = self.source_snapshot(app)
+            for text in cases:
+                with self.subTest(text=text):
+                    result, _ = self.batch(app, parent, text)
+                    self.assertEqual(result.returncode, 64, msg=fmt(result))
+                    self.assertIn("duplicate key", result.stderr)
+            self.assertEqual(self.source_snapshot(app), before)
+
+    def test_wiring_symlink_and_mode_survive_publication(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            shared = app / "shared"
+            shared.mkdir()
+            link = app / "lib/core/router/route_constants.dart"
+            real = shared / "route_constants.dart"
+            real.write_text(link.read_text())
+            real.chmod(0o640)
+            link.unlink()
+            link.symlink_to(real)
+            executable = app / "lib/core/di/service_locator.dart"
+            executable.chmod(0o755)
+            result, _ = self.batch(app, parent, "features:\n  - name: settings\n")
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertTrue(link.is_symlink())
+            self.assertIn("static const String settings = '/settings';", real.read_text())
+            self.assertEqual(real.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(executable.stat().st_mode & 0o777, 0o755)
+            self.assertEqual([p.name for p in shared.iterdir()], ["route_constants.dart"])
+            self.assertEqual(list((app / "lib/core/router").glob(".*fgen-*")), [])
+
+    def test_missing_optional_marker_prints_the_line_to_add_by_hand(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            smoke = app / "test/core/di/service_locator_test.dart"
+            smoke.write_text(smoke.read_text().replace("    // fgen:route-cubits\n", ""))
+            result, _ = self.batch(app, parent, "features:\n  - name: settings\n")
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("Optional, by hand (marker missing):", result.stdout)
+            self.assertIn("expectFreshInstances<SettingsCubit>();", result.stdout)
+            self.assertRegex(result.stdout.splitlines()[-1], r"^FGEN ok ")
+
+    def _staged_app(self, parent: Path) -> tuple[Path, Path, list[str]]:
+        """An app plus a hand-built stage for one screen-only feature (no shell)."""
+        app = self.make_app(parent)
+        stage = parent / "stage"
+        (stage / "f0/lib/features/shop/presentation").mkdir(parents=True)
+        (stage / "f0/lib/features/shop/shop_module.dart").write_text("// module\n")
+        (stage / "f0/lib/features/shop/presentation/shop_screen.dart").write_text("// screen\n")
+        (stage / "f0/test/features/shop").mkdir(parents=True)
+        (stage / "f0/test/features/shop/shop_flow_test.dart").write_text("// test\n")
+        log = parent / "run.log"
+        arguments = ["--app", str(app), "--stage", str(stage), "--project", "batch_app", "--log", str(log),
+                     "--feature", "shop,Shop,shop,1"]
+        return app, stage, arguments
+
+    @staticmethod
+    def run_publish(arguments: list[str]) -> tuple[int, str, str]:
+        import contextlib
+        import io
+
+        for directory in (REPO_ROOT / "scripts", REPO_ROOT / "scripts" / "internal"):
+            if str(directory) not in sys.path:
+                sys.path.append(str(directory))
+        import fgen_batch
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = fgen_batch.publish(arguments)
+        return status, out.getvalue(), err.getvalue()
+
+    def test_feature_directories_are_copied_when_the_stage_is_on_another_volume(self) -> None:
+        import errno
+        from unittest import mock
+
+        def cross_volume(source, target, *args, **kwargs):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app, stage, arguments = self._staged_app(parent)
+            with mock.patch("os.rename", cross_volume):
+                status, out, err = self.run_publish(arguments)
+            self.assertEqual(status, 0, msg=err)
+            self.assertIn("✓ shop  published, wired", out)
+            self.assertEqual((app / "lib/features/shop/presentation/shop_screen.dart").read_text(), "// screen\n")
+            self.assertEqual((app / "test/features/shop/shop_flow_test.dart").read_text(), "// test\n")
+            self.assertFalse((stage / "f0/lib/features/shop").exists())
+            self.assertIn("...shopRoutes(getIt),", (app / "lib/core/router/app_router.dart").read_text())
+            self.assertEqual(list((app / "lib/core/router").glob(".*fgen-*")), [])
+
+    def test_a_copy_that_fails_halfway_is_reported_as_partly_published(self) -> None:
+        import errno
+        import shutil
+        from unittest import mock
+
+        real_copytree = shutil.copytree
+
+        def cross_volume(source, target, *args, **kwargs):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+        def half_copy(source, target, *args, **kwargs):
+            (Path(target) / "presentation").mkdir(parents=True)
+            (Path(target) / "shop_module.dart").write_text("// module\n")
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app, _stage, arguments = self._staged_app(parent)
+            router = (app / "lib/core/router/app_router.dart").read_bytes()
+            with mock.patch("os.rename", cross_volume), mock.patch("shutil.copytree", half_copy):
+                status, _out, err = self.run_publish(arguments)
+            self.assertEqual(status, 1)
+            self.assertIn("✗ shop  partly published, NOT wired", err)
+            self.assertIn("partly copied", err)
+            self.assertIn("No space left on device", err)
+            self.assertEqual(err.splitlines()[-2], "Next: ./scripts/fgen.sh --check")
+            # The report matches the disk: part of the library copy is there, nothing is wired.
+            self.assertTrue((app / "lib/features/shop/shop_module.dart").exists())
+            self.assertFalse((app / "test/features/shop").exists())
+            self.assertEqual((app / "lib/core/router/app_router.dart").read_bytes(), router)
+            self.assertIs(shutil.copytree, real_copytree)
 
     def test_fwire_target_directory_leaves_the_app_untouched_and_accumulates(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
