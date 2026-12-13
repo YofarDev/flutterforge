@@ -3784,6 +3784,26 @@ class TestFmap(unittest.TestCase):
             self.assertIn("shop", bad.stdout)
 
 
+    def test_api_flag_needs_a_feature_and_unknown_feature_exits_2(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fmap_api_") as raw:
+            app = make_fake_app(Path(raw).resolve())
+            (app / "lib/features/shop").mkdir(parents=True)
+            (app / "lib/features/cart").mkdir(parents=True)
+            script = str(REPO_ROOT / "scripts" / "fmap.sh")
+            bare = run_command([SYSTEM_BASH, script, "--api"], cwd=app)
+            self.assertEqual(bare.returncode, 2, msg=fmt(bare))
+            self.assertIn("Usage", bare.stderr)
+            for args in (["a", "b"], ["shop", "--nope"]):
+                bad = run_command([SYSTEM_BASH, script, *args], cwd=app)
+                self.assertEqual(bad.returncode, 2, msg=fmt(bad))
+            for args in (["nope", "--api"], ["--api", "nope"]):
+                unknown = run_command([SYSTEM_BASH, script, *args], cwd=app)
+                self.assertEqual(unknown.returncode, 2, msg=fmt(unknown))
+                self.assertIn("unknown feature 'nope'", unknown.stderr)
+                self.assertIn("shop", unknown.stderr)
+                self.assertIn("cart", unknown.stderr)
+
+
 class TestFwire(unittest.TestCase):
     """fwire.py: fgen's automatic wiring at the `// fgen:` markers."""
 
@@ -5087,6 +5107,79 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
             for path, content in arb_before.items():
                 path.write_bytes(content)
             run_command(["flutter", "gen-l10n"], cwd=self.app, timeout=SLOW_TIMEOUT)
+
+    def test_14_fmap_api_prints_public_contracts_from_the_barrel(self) -> None:
+        """tools/fdart_tests/api_fixture: Freezed model, generic Future<Either>,
+        multi-line signature, transitive exports with a cycle, show/hide, hidden
+        private and @visibleForTesting members, no bodies, an unparsable file
+        (named, others still printed), module functions absent. Plus a snapshot
+        of the template's Home feature."""
+        fixture = REPO_ROOT / "tools" / "fdart_tests" / "api_fixture"
+        added = self.app / "lib" / "features" / "api_fixture"
+        try:
+            for source in sorted(fixture.rglob("*.dart")):
+                target = self.app / source.relative_to(fixture)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(source.read_text().replace("__APP__", "smoke_app"))
+            result = run_command(["bash", "scripts/fmap.sh", "api_fixture", "--api"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            out = result.stdout
+            self.assertTrue(out.startswith("api_fixture \u2014 public API (6 files via api_fixture.dart)"), msg=out)
+            # Freezed: the unnamed factory's parameters become fields.
+            self.assertIn("abstract class Item {  // freezed\n  final int count;\n  final String label;\n  final bool flagged;", out)
+            self.assertIn("factory Item.fromJson(Map<String, dynamic> json);", out)
+            # Generic return type; multi-line signature folded onto one line.
+            self.assertIn("Future<Either<Failure, List<Item>>> loadAll();", out)
+            self.assertIn(
+                "Future<Either<Failure, Map<String, List<T>>>> group<T extends Item>"
+                "(String key, {required int limit, bool descending = false});", out)
+            # Transitive exports with a cycle (cycle_a <-> cycle_b), each once.
+            self.assertEqual(out.count("class CycleA "), 1, msg=out)
+            self.assertIn("final class CycleB<T> {", out)
+            self.assertIn("CycleA(this.name, {this.size = 3});", out)
+            self.assertIn("enum ItemKind { small, large }", out)
+            self.assertIn("String describeKind(ItemKind kind);", out)
+            # show and hide.
+            self.assertIn("class IItemRepository", out.replace("abstract ", ""))
+            self.assertNotIn("IHiddenByShow", out)
+            self.assertNotIn("HiddenThing", out)
+            # Private and @visibleForTesting members, overrides, module functions.
+            for hidden in ("_secret", "resetForTests", "testOnly", "_private", "_internal", "_hidden",
+                           "_PrivateKind", "toString", "operator", "hashCode", "_privateHelper",
+                           "registerApiFixtureFeature", "apiFixtureRoutes", "Item._"):
+                self.assertNotIn(hidden, out)
+            # No body or initializer text.
+            for leaked in ("=>", "constructor body must not leak", "print(", "return ", "await "):
+                self.assertNotIn(leaked, out)
+            self.assertNotRegex(out, r"\)\s*(async\s*)?\{")
+            # The unparsable file is named; the other files are still printed.
+            self.assertIn("domain/broken.dart\n// could not be parsed: skipped", out)
+
+            unknown = run_command(["bash", "scripts/fmap.sh", "nope", "--api"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(unknown.returncode, 2, msg=fmt(unknown))
+            self.assertIn("api_fixture", unknown.stderr)
+            self.assertIn("home", unknown.stderr)
+
+            home = run_command(["bash", "scripts/fmap.sh", "home", "--api"], cwd=self.app, timeout=SLOW_TIMEOUT)
+            self.assertEqual(home.returncode, 0, msg=fmt(home))
+            self.assertEqual(
+                home.stdout,
+                "home \u2014 public API (2 files via home.dart)\n"
+                "\n"
+                "// lib/features/home/domain/models/home_data.dart\n"
+                "sealed class HomeData {  // freezed\n"
+                "  final String welcomeMessage;\n"
+                "  final DateTime lastUpdated;\n"
+                "}\n"
+                "\n"
+                "// lib/features/home/domain/repositories/home_repository.dart\n"
+                "abstract class IHomeRepository {\n"
+                "  Future<Either<Failure, HomeData>> getHomeData();\n"
+                "}\n",
+            )
+        finally:
+            if added.exists():
+                shutil.rmtree(added)
 
     def test_20_project_rerun_preserves_edits_and_exits_nonzero(self) -> None:
         self.assertEqual(self.create_result.returncode, 0, msg=fmt(self.create_result))

@@ -12,6 +12,9 @@
 #        ./scripts/fmap.sh <feature>  # one feature: routes, consumers, tests
 #                                     # and a ready-to-run test command
 #                                     # (via fdeps.py, needs `uv`)
+#        ./scripts/fmap.sh <feature> --api  # the feature's public contracts
+#                                     # (what its barrel exports), via
+#                                     # `fdart.dart api`; unknown feature: exit 2
 # =============================================================================
 set -euo pipefail
 
@@ -32,16 +35,42 @@ if [[ -z "$PROJECT_ROOT" ]]; then
 fi
 cd "$PROJECT_ROOT"
 
-if [[ $# -gt 1 ]]; then
-  echo "Usage: ./scripts/fmap.sh [feature]" >&2
+API=0
+FEATURE=""
+for arg in "$@"; do
+  case "$arg" in
+    --api) API=1 ;;
+    -*) echo "Usage: ./scripts/fmap.sh [feature [--api]]" >&2; exit 2 ;;
+    *)
+      if [[ -n "$FEATURE" ]]; then
+        echo "Usage: ./scripts/fmap.sh [feature [--api]]" >&2
+        exit 2
+      fi
+      FEATURE="$arg"
+      ;;
+  esac
+done
+if [[ "$API" -eq 1 && -z "$FEATURE" ]]; then
+  echo "Usage: ./scripts/fmap.sh <feature> --api" >&2
   exit 2
 fi
-if [[ $# -eq 1 ]]; then
+if [[ -n "$FEATURE" && "$API" -eq 1 ]]; then
+  if [[ ! -d "lib/features/$FEATURE" ]]; then
+    echo "fmap: unknown feature '$FEATURE'. Features: $(ls -d lib/features/*/ 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' ')" >&2
+    exit 2
+  fi
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "fmap <feature> --api needs uv (fdart_run.py)." >&2
+    exit 1
+  fi
+  exec uv run --no-project "$SCRIPT_DIR/internal/fdart_run.py" "$PROJECT_ROOT" api "$FEATURE"
+fi
+if [[ -n "$FEATURE" ]]; then
   if ! command -v uv >/dev/null 2>&1; then
     echo "fmap <feature> needs uv (fdeps.py)." >&2
     exit 1
   fi
-  exec uv run --no-project "$SCRIPT_DIR/fdeps.py" graph --feature "$1"
+  exec uv run --no-project "$SCRIPT_DIR/fdeps.py" graph --feature "$FEATURE"
 fi
 
 PACKAGE="$(grep -E '^name:' pubspec.yaml | head -n 1 | sed -E 's/^name:[[:space:]]*//')"
