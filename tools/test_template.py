@@ -1034,6 +1034,441 @@ exit 0
             self.assertNotIn("✓", result.stdout)
 
 
+class TestFgenBatch(unittest.TestCase):
+    """fgen --batch (and the single-feature run, a batch of one) with fake
+    `flutter`/`dart`: validation writes nothing, wiring is staged then
+    published under control, and the costly steps run once."""
+
+    WIRING_FILES = (
+        "lib/core/di/service_locator.dart",
+        "lib/core/router/app_router.dart",
+        "lib/core/router/route_constants.dart",
+        "test/core/di/service_locator_test.dart",
+    )
+
+    def make_app(self, parent: Path) -> Path:
+        app = make_fake_app(parent, "batch_app")
+        (app / "pubspec.yaml").write_text(
+            "name: batch_app\ndescription: fake\ndev_dependencies:\n  build_runner: ^2.0.0\n"
+        )
+        files = {
+            "lib/core/di/service_locator.dart": (
+                "import 'package:get_it/get_it.dart';\n\nvoid setup() {\n"
+                "  // fgen:register-features\n}\n"
+            ),
+            "lib/core/router/app_router.dart": (
+                "import 'package:go_router/go_router.dart';\n\nfinal List<RouteBase> r = <RouteBase>[\n"
+                "  // fgen:routes\n];\n"
+            ),
+            "lib/core/router/route_constants.dart": (
+                "abstract final class Routes {\n  static const String home = '/';\n"
+                "  // fgen:route-constants\n}\n"
+            ),
+            "test/core/di/service_locator_test.dart": (
+                "import 'package:flutter_test/flutter_test.dart';\n\nvoid main() {\n"
+                "  test('x', () {\n    // fgen:resolve\n  });\n"
+                "  test('y', () {\n    // fgen:route-cubits\n  });\n}\n"
+            ),
+        }
+        for relative, text in files.items():
+            path = app / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        l10n = app / "lib" / "core" / "l10n"
+        l10n.mkdir(parents=True)
+        (l10n / "app_localizations_en.arb").write_text('{\n  "@@locale": "en",\n  "hello": "Hello"\n}\n')
+        (l10n / "app_localizations_fr.arb").write_text('{\n  "@@locale": "fr",\n  "hello": "Bonjour"\n}\n')
+        # The app's own fstr.sh and its helpers (fgen calls $APP_ROOT/scripts/fstr.sh).
+        (app / "scripts").symlink_to(REPO_ROOT / "scripts")
+        return app
+
+    THREE = (
+        "features:\n"
+        "  - name: onboarding\n    screen_only: true\n"
+        "  - name: authentication\n    service: true\n    dto: true\n"
+        "  - name: settings\n"
+    )
+
+    def batch(self, app: Path, parent: Path, yaml_text: str | None, *, env_extra: dict | None = None,
+              flutter_fail: bool = False, arguments: list[str] | None = None):
+        env, log = fake_tool_env(parent, flutter_fail=flutter_fail)
+        env["NO_COLOR"] = "1"
+        env.update(env_extra or {})
+        if arguments is None:
+            file = parent / "features.yaml"
+            file.write_text(yaml_text or "")
+            arguments = ["--batch", str(file)]
+        result = subprocess.run(
+            ["bash", str(FGEN), *arguments], cwd=str(app), env=env, capture_output=True,
+            text=True, timeout=COMMAND_TIMEOUT,
+        )
+        return result, read_invocations(log)
+
+    @staticmethod
+    def source_snapshot(app: Path) -> list[tuple[str, bytes]]:
+        """The app's files outside .dart_tool (the run log lives there)."""
+        return [(name, data) for name, data in tree_snapshot(app)
+                if not name.startswith(".dart_tool") and not name.startswith("scripts")]
+
+    @staticmethod
+    def hook(parent: Path, body: str) -> dict:
+        script = parent / "hook.sh"
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(0o755)
+        return {"FGEN_BATCH_HOOK": str(script)}
+
+    # -- usage and file errors --------------------------------------------------
+
+    def test_batch_cannot_be_combined_and_needs_a_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            before = self.source_snapshot(app)
+            for arguments in (["--batch"], ["x", "--batch", "f.yaml"], ["--batch", "f.yaml", "--screen-only"],
+                              ["--batch", "f.yaml", "--check"], ["--batch", "a.yaml", "b.yaml"]):
+                with self.subTest(arguments=arguments):
+                    result, calls = self.batch(app, parent, None, arguments=arguments)
+                    self.assertEqual(result.returncode, 64, msg=fmt(result))
+                    self.assertEqual(calls, [])
+            self.assertEqual(self.source_snapshot(app), before)
+
+    def test_features_file_errors_are_all_listed_and_write_nothing(self) -> None:
+        cases = (
+            ("features: []\n", ["non-empty list"]),
+            ("", ["root must be a mapping"]),
+            ("features:\n  - name: a\n    colour: red\n", ["unknown key 'colour'"]),
+            ("features:\n  - name: a\n    screen_only: true\n    service: true\n",
+             ["screen_only cannot be combined with service or dto"]),
+            ("features:\n  - name: a\n    dto: yes please\n  - screen_only: true\n",
+             ["'dto' must be true or false", "'name' is required"]),
+            ("features:\n  - name: a\nbogus: 1\n", ["unknown top-level key"]),
+        )
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            before = self.source_snapshot(app)
+            for text, needles in cases:
+                with self.subTest(text=text):
+                    result, calls = self.batch(app, parent, text)
+                    self.assertEqual(result.returncode, 64, msg=fmt(result))
+                    for needle in needles:
+                        self.assertIn(needle, result.stderr)
+                    self.assertEqual(calls, [])
+            self.assertEqual(self.source_snapshot(app), before)
+            missing, _ = self.batch(app, parent, None, arguments=["--batch", str(parent / "nope.yaml")])
+            self.assertEqual(missing.returncode, 64, msg=fmt(missing))
+
+    # -- phase 1: validate everything, write nothing ---------------------------------
+
+    def test_invalid_entries_write_nothing_and_every_error_is_listed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            (app / "lib" / "features" / "taken").mkdir(parents=True)
+            before = self.source_snapshot(app)
+            result, calls = self.batch(
+                app, parent,
+                "features:\n  - name: good_one\n  - name: class\n  - name: 1bad\n  - name: taken\n"
+                "  - name: my_feature\n  - name: myFeature\n",
+            )
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("'class' is a Dart reserved identifier", result.stderr)
+            self.assertIn("'1bad' is not a valid feature name", result.stderr)
+            self.assertIn("taken' already exists", result.stderr)
+            self.assertIn("'my_feature' appears more than once", result.stderr)
+            self.assertIn("Nothing was written", result.stderr)
+            self.assertEqual(self.source_snapshot(app), before)
+            self.assertFalse((app / "lib" / "features" / "good_one").exists())
+            self.assertEqual([c for c in calls if "build_runner" in c or "gen-l10n" in c], [])
+
+    def test_missing_marker_refuses_every_entry_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            router = app / "lib/core/router/app_router.dart"
+            router.write_text(router.read_text().replace("  // fgen:routes\n", ""))
+            before = self.source_snapshot(app)
+            result, _ = self.batch(app, parent, self.THREE)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("lib/core/router/app_router.dart: // fgen:routes", result.stderr)
+            self.assertEqual(self.source_snapshot(app), before)
+
+    def test_route_and_l10n_collisions_with_the_app_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            constants = app / "lib/core/router/route_constants.dart"
+            constants.write_text(constants.read_text().replace(
+                "  // fgen:route-constants", "  static const String taken = '/x';\n  // fgen:route-constants"))
+            arb = app / "lib/core/l10n/app_localizations_en.arb"
+            arb.write_text('{\n  "clashTitle": "x"\n}\n')
+            before = self.source_snapshot(app)
+            result, _ = self.batch(app, parent, "features:\n  - name: ok_name\n  - name: taken\n  - name: clash\n")
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("Routes.taken", result.stderr)
+            self.assertIn("clashTitle", result.stderr)
+            self.assertEqual(self.source_snapshot(app), before)
+
+    # -- phase 2: a wiring failure stops with nothing published ----------------------
+
+    def test_wiring_failure_in_the_middle_of_the_batch_publishes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            before = self.source_snapshot(app)
+            # Entry 3 finds its marker gone in the STAGED router.
+            hook = self.hook(parent, (
+                'if [ "$1" = before-wire ] && [ "$2" = settings ]; then\n'
+                '  grep -v "fgen:routes" "$FGEN_BATCH_STAGE_WIRING/lib/core/router/app_router.dart" > "$FGEN_BATCH_STAGE_WIRING/x"\n'
+                '  mv "$FGEN_BATCH_STAGE_WIRING/x" "$FGEN_BATCH_STAGE_WIRING/lib/core/router/app_router.dart"\n'
+                "fi\n"
+            ))
+            result, calls = self.batch(app, parent, self.THREE, env_extra=hook)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("Wiring settings failed", result.stderr)
+            self.assertIn("Nothing was published", result.stderr)
+            self.assertEqual(self.source_snapshot(app), before)
+            self.assertEqual([c for c in calls if "build_runner" in c or "gen-l10n" in c], [])
+
+    # -- phase 3: publication under control ----------------------------------------
+
+    def test_concurrent_edit_of_a_wiring_file_publishes_nothing_and_names_it(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            hook = self.hook(parent, (
+                'if [ "$1" = after-stage ]; then\n'
+                '  echo "// edited elsewhere" >> "$FGEN_BATCH_APP/lib/core/router/app_router.dart"\n'
+                "fi\n"
+            ))
+            router = app / "lib/core/router/app_router.dart"
+            original = router.read_text()
+            result, _ = self.batch(app, parent, self.THREE, env_extra=hook)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("lib/core/router/app_router.dart changed during the run", result.stderr)
+            self.assertIn("Nothing was published", result.stderr)
+            self.assertEqual(router.read_text(), original + "// edited elsewhere\n")
+            self.assertEqual(list((app / "lib").glob("features/*")), [])
+            self.assertEqual(list((app / "test").glob("features/*")), [])
+            self.assertNotIn("registerAuthenticationFeature",
+                             (app / "lib/core/di/service_locator.dart").read_text())
+
+    def test_interrupted_publication_reports_what_is_on_disk(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            # The second wiring file (the router) cannot be replaced: a
+            # directory takes its place just before.
+            hook = self.hook(parent, (
+                'if [ "$1" = before-replace ] && [ "$2" = lib/core/router/app_router.dart ]; then\n'
+                '  rm "$FGEN_BATCH_APP/$2" && mkdir "$FGEN_BATCH_APP/$2"\n'
+                "fi\n"
+            ))
+            result, calls = self.batch(app, parent, self.THREE, env_extra=hook)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            lines = result.stderr.splitlines()
+            self.assertEqual(lines[0], "FGEN failed step=publish")
+            report = {line.split()[1]: line for line in lines if line[:1] in "✓✗○"}
+            self.assertIn("published, NOT wired (lib/core/router/app_router.dart: replace failed", report["onboarding"])
+            self.assertIn("published, only partly wired", report["authentication"])
+            self.assertIn("lib/core/router/app_router.dart: replace failed", report["authentication"])
+            self.assertIn("lib/core/router/route_constants.dart: not replaced", report["settings"])
+            self.assertIn("Next: ./scripts/fgen.sh --check", result.stderr)
+            # The report matches the disk: directories published, DI file wired,
+            # the router and everything after it untouched.
+            for name in ("onboarding", "authentication", "settings"):
+                self.assertTrue((app / "lib/features" / name).is_dir())
+                self.assertTrue((app / "test/features" / name).is_dir())
+            locator = (app / "lib/core/di/service_locator.dart").read_text()
+            self.assertIn("registerAuthenticationFeature(getIt);", locator)
+            self.assertIn("registerSettingsFeature(getIt);", locator)
+            self.assertNotIn("registerOnboardingFeature", locator)
+            self.assertTrue((app / "lib/core/router/app_router.dart").is_dir())
+            self.assertNotIn("authentication", (app / "lib/core/router/route_constants.dart").read_text())
+            # Nothing after publication ran.
+            self.assertEqual([c for c in calls if "build_runner" in c or "gen-l10n" in c], [])
+
+    def test_a_target_that_appears_during_the_run_publishes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            hook = self.hook(parent, (
+                'if [ "$1" = after-stage ]; then mkdir -p "$FGEN_BATCH_APP/test/features/settings"; fi\n'
+            ))
+            result, _ = self.batch(app, parent, self.THREE, env_extra=hook)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("test/features/settings appeared during the run", result.stderr)
+            self.assertIn("Nothing was published", result.stderr)
+            self.assertFalse((app / "lib/features/onboarding").exists())
+
+    def test_a_feature_directory_that_cannot_be_published_wires_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            # Appears between the first and the second feature's move.
+            hook = self.hook(parent, (
+                'if [ "$1" = before-move ] && [ "$2" = authentication ]; then\n'
+                '  mkdir -p "$FGEN_BATCH_APP/lib/features/authentication"\n'
+                "fi\n"
+            ))
+            before_wiring = {rel: (app / rel).read_bytes() for rel in self.WIRING_FILES}
+            result, _ = self.batch(app, parent, self.THREE, env_extra=hook)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            report = {line.split()[1]: line for line in result.stderr.splitlines() if line[:1] in "✓✗○"}
+            self.assertIn("published, NOT wired", report["onboarding"])
+            self.assertTrue(report["authentication"].startswith("✗"), msg=report["authentication"])
+            self.assertIn("not published", report["authentication"])
+            self.assertEqual(report["settings"], "○ settings        not published")
+            self.assertEqual({rel: (app / rel).read_bytes() for rel in self.WIRING_FILES}, before_wiring)
+            self.assertTrue((app / "lib/features/onboarding").is_dir())
+            self.assertFalse((app / "lib/features/settings").exists())
+
+    # -- phases 4-6: the costly steps run once ---------------------------------------
+
+    def test_three_features_run_gen_l10n_build_runner_format_and_analyze_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            result, calls = self.batch(app, parent, self.THREE)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertEqual(sum(1 for c in calls if "gen-l10n" in c), 1, msg=str(calls))
+            self.assertEqual(sum(1 for c in calls if "build_runner" in c), 1, msg=str(calls))
+            self.assertEqual(sum(1 for c in calls if c[0] == "format"), 1, msg=str(calls))
+            # One name probe before writing, one analysis of the result.
+            self.assertEqual(sum(1 for c in calls if c[0] == "analyze"), 2, msg=str(calls))
+            lines = result.stdout.splitlines()
+            self.assertEqual(lines[0], "✓ onboarding      published, wired")
+            self.assertEqual(lines[1], "✓ authentication  published, wired")
+            self.assertEqual(lines[2], "✓ settings        published, wired")
+            self.assertTrue(lines[3].startswith("Wired: lib/core/di/service_locator.dart"), msg=lines[3])
+            self.assertRegex(lines[-1], r"^FGEN ok features=3 files=\d+ duration=[\d.]+s$")
+            # Every key went through one fstr call.
+            en = json.loads((app / "lib/core/l10n/app_localizations_en.arb").read_text())
+            for key in ("onboardingTitle", "onboardingBody", "authenticationTitle", "authenticationData",
+                        "settingsTitle", "settingsData"):
+                self.assertIn(key, en)
+            # All the wiring, once: DI for the two with data layers, routes for all.
+            locator = (app / "lib/core/di/service_locator.dart").read_text()
+            self.assertIn("registerAuthenticationFeature(getIt);", locator)
+            self.assertIn("registerSettingsFeature(getIt);", locator)
+            self.assertNotIn("registerOnboardingFeature", locator)
+            router = (app / "lib/core/router/app_router.dart").read_text()
+            for camel in ("onboarding", "authentication", "settings"):
+                self.assertIn(f"...{camel}Routes(getIt),", router)
+            constants = (app / "lib/core/router/route_constants.dart").read_text()
+            self.assertIn("static const String authentication = '/authentication';", constants)
+            self.assertTrue((app / "lib/features/authentication/data/models/authentication_dto.dart").exists())
+            self.assertTrue((app / "lib/features/authentication/domain/services/authentication_service.dart").exists())
+            self.assertFalse((app / "lib/features/onboarding/domain").exists())
+            self.assertEqual(list((app / ".dart_tool").glob("flutterforge-fgen.*")), [])
+
+    def test_screen_only_batch_does_not_run_build_runner(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            result, calls = self.batch(
+                app, parent, "features:\n  - name: help\n    screen_only: true\n  - name: about\n    screen_only: true\n")
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertEqual(sum(1 for c in calls if "gen-l10n" in c), 1)
+            self.assertEqual([c for c in calls if "build_runner" in c], [])
+
+    def test_single_screen_only_run_does_not_run_build_runner(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            env, log = fake_tool_env(parent)
+            env["NO_COLOR"] = "1"
+            result = subprocess.run(["bash", str(FGEN), "help", "--screen-only"], cwd=str(app), env=env,
+                                    capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            calls = read_invocations(log)
+            self.assertEqual([c for c in calls if "build_runner" in c], [])
+            self.assertEqual(sum(1 for c in calls if "gen-l10n" in c), 1)
+            self.assertIn("Wired:", result.stdout)
+            self.assertRegex(result.stdout.splitlines()[-1], r"^FGEN ok features=1 files=3 duration=[\d.]+s$")
+
+    def test_single_default_feature_runs_build_runner_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            env, log = fake_tool_env(parent)
+            result = subprocess.run(["bash", str(FGEN), "shopItem", "--with-dto"], cwd=str(app), env=env,
+                                    capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            calls = read_invocations(log)
+            self.assertEqual(sum(1 for c in calls if "build_runner" in c), 1)
+            self.assertTrue((app / "lib/features/shop_item/data/models/shop_item_dto.dart").exists())
+
+    def test_gen_l10n_failure_after_publication_keeps_features_and_prints_the_fstr_command(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            arbs = {name: (app / "lib/core/l10n" / name).read_bytes()
+                    for name in ("app_localizations_en.arb", "app_localizations_fr.arb")}
+            result, calls = self.batch(app, parent, self.THREE, flutter_fail=True)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            lines = result.stderr.splitlines()
+            self.assertEqual(lines[0], "FGEN failed step=l10n")
+            self.assertIn("Published and wired: onboarding, authentication, settings", result.stderr)
+            self.assertIn("keys are MISSING", result.stderr)
+            self.assertIn('Re-run: bash scripts/fstr.sh onboardingTitle "Exemple Onboarding" "Onboarding example"',
+                          result.stderr)
+            self.assertIn('settingsData "Données : {name}" "Data: {name}"', result.stderr)
+            self.assertEqual(lines[-2], "Next: ./scripts/fgen.sh --check")
+            self.assertTrue(lines[-1].startswith("Log: "))
+            for name, content in arbs.items():
+                self.assertEqual((app / "lib/core/l10n" / name).read_bytes(), content)
+            self.assertIn("registerSettingsFeature(getIt);", (app / "lib/core/di/service_locator.dart").read_text())
+            self.assertTrue((app / "lib/features/settings").is_dir())
+            self.assertEqual([c for c in calls if "build_runner" in c], [])
+
+    def test_build_runner_failure_after_publication_ends_with_the_check_command(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            env, log = fake_tool_env(parent)
+            fake = parent / "fakebin" / "dart"
+            fake.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$@\" >> \"$FORGE_FAKE_LOG\"\n"
+                "echo '---' >> \"$FORGE_FAKE_LOG\"\n"
+                'if [ "$1" = run ]; then echo "[SEVERE] boom" >&2; exit 1; fi\n'
+                "exit 0\n"
+            )
+            fake.chmod(0o755)
+            file = parent / "features.yaml"
+            file.write_text("features:\n  - name: shop\n")
+            result = subprocess.run(["bash", str(FGEN), "--batch", str(file)], cwd=str(app), env=env,
+                                    capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
+            self.assertEqual(result.returncode, 1, msg=fmt(result))
+            self.assertIn("FGEN failed step=models", result.stderr)
+            self.assertIn("Re-run: ./scripts/fcodegen.sh --models", result.stderr)
+            self.assertEqual(result.stderr.splitlines()[-2], "Next: ./scripts/fgen.sh --check")
+            self.assertTrue((app / "lib/features/shop").is_dir())
+
+    def test_fwire_target_directory_leaves_the_app_untouched_and_accumulates(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_batch_") as raw:
+            parent = Path(raw).resolve()
+            app = self.make_app(parent)
+            target = parent / "wiring"
+            before = {rel: (app / rel).read_bytes() for rel in self.WIRING_FILES}
+            for snake, pascal, camel in (("alpha", "Alpha", "alpha"), ("beta_two", "BetaTwo", "betaTwo")):
+                result = run_command(
+                    ["uv", "run", "--no-project", str(REPO_ROOT / "scripts/fwire.py"), "apply", "--target",
+                     str(target), str(app), snake, pascal, camel, "batch_app"], cwd=app)
+                self.assertEqual(result.returncode, 0, msg=fmt(result))
+                self.assertEqual(result.stdout.count("wired: "), 5)
+            self.assertEqual({rel: (app / rel).read_bytes() for rel in self.WIRING_FILES}, before)
+            router = (target / "lib/core/router/app_router.dart").read_text()
+            self.assertIn("...alphaRoutes(getIt),", router)
+            self.assertIn("...betaTwoRoutes(getIt),", router)
+            # A second wiring of the same name collides inside the staged copy.
+            again = run_command(
+                ["uv", "run", "--no-project", str(REPO_ROOT / "scripts/fwire.py"), "apply", "--target",
+                 str(target), str(app), "alpha", "Alpha", "alpha", "batch_app"], cwd=app)
+            self.assertEqual(again.returncode, 1, msg=fmt(again))
+
+
 class TestFeatureRenderer(unittest.TestCase):
     def test_values_are_literal_and_not_recursively_expanded(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge_render_") as raw:
@@ -6032,6 +6467,53 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
         self.assertRegex(result.stdout, r"FGEN ok features=\d+ warnings=0")
         for name in ("home", "counter", "checkdefault", "checkfull", "checkpage"):
             self.assertRegex(result.stdout, rf"(?m)^{name} \(")
+
+    def test_36_fgen_batch_scaffolds_three_features_with_one_wiring(self) -> None:
+        """A batch of three (default, screen-only, service + dto) through the
+        SHIPPED fgen.sh: one report, a clean analyzer, passing flow tests,
+        and `fgen --check` finds nothing to fix."""
+        features = self.app / "batch_features.yaml"
+        features.write_text(
+            "features:\n"
+            "  - name: batchPage\n    screen_only: true\n"
+            "  - name: batchAuth\n    service: true\n    dto: true\n"
+            "  - name: batchPlain\n"
+        )
+        result = run_command(["bash", "scripts/fgen.sh", "--batch", str(features)], cwd=self.app,
+                             timeout=SLOW_TIMEOUT)
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        lines = result.stdout.splitlines()
+        self.assertEqual(
+            [line for line in lines if line[:1] == "✓"],
+            ["✓ batch_page   published, wired",
+             "✓ batch_auth   published, wired",
+             "✓ batch_plain  published, wired"],
+            msg=fmt(result),
+        )
+        self.assertRegex(lines[-1], r"^FGEN ok features=3 files=\d+ duration=[\d.]+s$")
+        # The screen-only page is wired into the router only.
+        locator = (self.app / "lib/core/di/service_locator.dart").read_text()
+        self.assertNotIn("registerBatchPageFeature", locator)
+        self.assertIn("registerBatchAuthFeature(getIt);", locator)
+        self.assertIn("registerBatchPlainFeature(getIt);", locator)
+        router = (self.app / "lib/core/router/app_router.dart").read_text()
+        for name in ("batchPage", "batchAuth", "batchPlain"):
+            self.assertIn(f"...{name}Routes(getIt),", router)
+        analyzed = run_command(["flutter", "analyze", "--no-pub", "lib", "test"], cwd=self.app,
+                               timeout=SLOW_TIMEOUT)
+        self.assertEqual(analyzed.returncode, 0, msg=fmt(analyzed))
+        tested = run_command(
+            ["bash", "scripts/ftest.sh", "test/features/batch_page/", "test/features/batch_auth/",
+             "test/features/batch_plain/"],
+            cwd=self.app, timeout=SLOW_TIMEOUT,
+        )
+        self.assertEqual(tested.returncode, 0, msg=fmt(tested))
+        checked = run_command(["bash", "scripts/fgen.sh", "--check"], cwd=self.app, timeout=SLOW_TIMEOUT)
+        self.assertEqual(checked.returncode, 0, msg=fmt(checked))
+        for line in checked.stdout.splitlines():
+            self.assertFalse(line.startswith("✗"), msg=fmt(checked))
+        for name in ("batch_page", "batch_auth", "batch_plain"):
+            self.assertRegex(checked.stdout, rf"(?m)^{name} \(")
 
     def test_23_third_language_and_regional_variant_resolve(self) -> None:
         """es and fr_CA: the delegates test holds for any added locale."""

@@ -10,6 +10,10 @@ Inserts, at the `// fgen:` markers:
 Usage:
   fwire.py check APP_ROOT SNAKE PASCAL CAMEL PROJECT   # before generation
   fwire.py apply APP_ROOT SNAKE PASCAL CAMEL PROJECT   # after publishing
+  fwire.py apply --target DIR APP_ROOT SNAKE PASCAL CAMEL PROJECT
+      # same, but on copies kept in DIR (seeded from APP_ROOT): the app is not
+      # touched. Several features can be applied one after the other to the
+      # same DIR; fgen --batch publishes DIR's files afterwards.
   ... add --screen-only (anywhere) for a feature with a module routes function
       only (no register function, no repository, no cubit): wires just the
       router and the route constant; the DI markers are neither required nor
@@ -118,34 +122,29 @@ def add_imports(text: str, imports: list[str]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str]) -> int:
-    screen_only = "--screen-only" in argv
-    argv = [a for a in argv if a != "--screen-only"]
-    if len(argv) != 6 or argv[0] not in {"check", "apply"}:
-        print(__doc__, file=sys.stderr)
-        return 64
-    mode, root, snake, pascal, camel, project = argv
-    app = Path(root)
-    steps = plan(snake, pascal, camel, project, screen_only)
+def route_constant_exists(constants: Path, camel: str) -> bool:
+    return re.search(rf"\bstatic const String {re.escape(camel)}\b", read(constants)) is not None
 
-    constants = app / "lib/core/router/route_constants.dart"
-    if re.search(rf"\bstatic const String {re.escape(camel)}\b", read(constants)):
-        print(f"Route constant 'Routes.{camel}' already exists in {constants}.", file=sys.stderr)
-        return 1
-    if mode == "check":
-        absent = [s for s in steps
-                  if not s.get("optional") and marker_line(read(app / s["path"]), s["marker"]) is None]
-        if absent:
-            print("Missing fgen markers (add each line where new entries belong, then re-run):",
-                  file=sys.stderr)
-            print("\n".join(f"  {s['path']}: {s['marker']}" for s in absent), file=sys.stderr)
-            return 3
-        return 0
 
+def apply_feature(app: Path, snake: str, pascal: str, camel: str, project: str,
+                  screen_only: bool = False, target: Path | None = None
+                  ) -> tuple[list[str], list[str], list[str]]:
+    """Wires one feature; returns (wired paths, optional notes, manual edits).
+
+    With `target`, the wiring files are read from and written to that
+    directory (a staged copy, seeded from `app` for a file not yet there)
+    instead of the app, so a caller can apply several features to staged
+    copies and publish them afterwards (fgen --batch).
+    """
+    root = target if target is not None else app
+    wired: list[str] = []
     manual: list[str] = []
     notes: list[str] = []
-    for step in steps:
-        path = app / step["path"]
+    for step in plan(snake, pascal, camel, project, screen_only):
+        path = root / step["path"]
+        if target is not None and not path.exists() and (app / step["path"]).exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write(path, read(app / step["path"]))
         text = read(path)
         eol = "\r\n" if "\r\n" in text else "\n"
         marker = marker_line(text, step["marker"])
@@ -159,7 +158,47 @@ def main(argv: list[str]) -> int:
         indent = marker[: len(marker) - len(marker.lstrip())]
         text = text.replace(marker, f"{indent}{step['line']}{eol}{marker}", 1)
         write(path, add_imports(text, step["imports"]))
-        print(f"wired: {step['path']}")
+        wired.append(step["path"])
+    return wired, notes, manual
+
+
+def main(argv: list[str]) -> int:
+    screen_only = "--screen-only" in argv
+    argv = [a for a in argv if a != "--screen-only"]
+    target: Path | None = None
+    if "--target" in argv:
+        at = argv.index("--target")
+        if at + 1 >= len(argv):
+            print(__doc__, file=sys.stderr)
+            return 64
+        target = Path(argv[at + 1])
+        argv = argv[:at] + argv[at + 2:]
+    if len(argv) != 6 or argv[0] not in {"check", "apply"} or (target and argv[0] != "apply"):
+        print(__doc__, file=sys.stderr)
+        return 64
+    mode, root, snake, pascal, camel, project = argv
+    app = Path(root)
+    steps = plan(snake, pascal, camel, project, screen_only)
+
+    constants = app / "lib/core/router/route_constants.dart"
+    if target is not None and (target / "lib/core/router/route_constants.dart").exists():
+        constants = target / "lib/core/router/route_constants.dart"
+    if re.search(rf"\bstatic const String {re.escape(camel)}\b", read(constants)):
+        print(f"Route constant 'Routes.{camel}' already exists in {constants}.", file=sys.stderr)
+        return 1
+    if mode == "check":
+        absent = [s for s in steps
+                  if not s.get("optional") and marker_line(read(app / s["path"]), s["marker"]) is None]
+        if absent:
+            print("Missing fgen markers (add each line where new entries belong, then re-run):",
+                  file=sys.stderr)
+            print("\n".join(f"  {s['path']}: {s['marker']}" for s in absent), file=sys.stderr)
+            return 3
+        return 0
+
+    wired, notes, manual = apply_feature(app, snake, pascal, camel, project, screen_only, target)
+    for path in wired:
+        print(f"wired: {path}")
     if notes:
         print("Optional, by hand (marker missing):")
         print("\n".join(notes))
