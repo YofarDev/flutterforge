@@ -447,8 +447,9 @@ if [ "$WITH_DTO" = true ]; then
 fi
 
 # --- 18b. Test Layer: Flow test through the module's real wiring ----------------
-# Success, a data-source timeout localized as a network failure, and retry —
-# through the real registrations, route, repository, cubit and screen.
+# Success, then a timeout localized as a network failure whose retry shows the
+# spinner (not the stale error) until a held response completes — through the
+# real registrations, route, repository, cubit and screen.
 FLOW_TEST_DATA_IMPORT="package:$PROJECT_NAME/features/$FEATURE_SNAKE/domain/models/${FEATURE_SNAKE}.dart"
 FLOW_TEST_DATA="const ${FEATURE_PASCAL}(id: '1', name: 'Flow')"
 if [ "$WITH_DTO" = true ]; then

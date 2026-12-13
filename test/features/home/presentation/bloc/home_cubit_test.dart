@@ -12,9 +12,10 @@ class MockHomeRepository extends Mock implements IHomeRepository {}
 
 /// Tests for the HomeCubit.
 ///
-/// These verify the union-state lifecycle: loading, loaded, and — critically —
-/// that a repository failure becomes a visible failure state instead of being
-/// swallowed. Latest-request-wins ordering and close safety come from the
+/// The plain loading → loaded / failure path is observed by
+/// `home_flow_test.dart`; these pin what only the cubit owns: the failure
+/// state keeps its diagnostics, and a reload from a loaded state goes back
+/// through loading. Latest-request-wins ordering and close safety come from the
 /// shared `LatestRequestWins` mixin and are tested once in
 /// `test/core/bloc/latest_request_wins_test.dart`.
 void main() {
@@ -38,41 +39,6 @@ void main() {
     });
 
     group('initialize', () {
-      blocTest<HomeCubit, HomeState>(
-        'emits [loading, loaded] when load succeeds',
-        setUp: () {
-          when(() => mockHomeRepository.getHomeData()).thenAnswer(
-            (_) async => Right<Failure, HomeData>(
-              HomeData(
-                welcomeMessage: 'Welcome to the app!',
-                lastUpdated: DateTime(2024),
-              ),
-            ),
-          );
-        },
-        build: () => homeCubit,
-        act: (HomeCubit cubit) => cubit.initialize(),
-        expect: () => <HomeState>[
-          const HomeState.loading(),
-          const HomeState.loaded(welcomeMessage: 'Welcome to the app!'),
-        ],
-      );
-
-      blocTest<HomeCubit, HomeState>(
-        'emits [loading, failure] when load fails',
-        setUp: () {
-          when(() => mockHomeRepository.getHomeData()).thenAnswer(
-            (_) async => const Left<Failure, HomeData>(Failure.networkError()),
-          );
-        },
-        build: () => homeCubit,
-        act: (HomeCubit cubit) => cubit.initialize(),
-        expect: () => <HomeState>[
-          const HomeState.loading(),
-          const HomeState.failure(failure: Failure.networkError()),
-        ],
-      );
-
       blocTest<HomeCubit, HomeState>(
         'retains the failure category and its diagnostics in the state',
         setUp: () {

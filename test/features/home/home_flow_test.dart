@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:my_flutter_app/app.dart';
 import 'package:my_flutter_app/core/di/service_locator.dart';
+import 'package:my_flutter_app/core/l10n/generated/app_localizations.dart';
 import 'package:my_flutter_app/core/router/app_router.dart';
 import 'package:my_flutter_app/features/counter/data/datasources/counter_local_datasource.dart';
 import 'package:my_flutter_app/features/counter/data/models/counter_settings_dto.dart';
@@ -26,6 +27,7 @@ import '../../support/fake_home_data_source.dart';
 /// platform build. No network, no timers — pending responses are controlled
 /// with `Completer`s.
 void main() {
+  final AppLocalizations en = lookupAppLocalizations(const Locale('en'));
   late ScriptedHomeDataSource homeDataSource;
   late ICounterLocalDataSource counterDataSource;
 
@@ -84,7 +86,7 @@ void main() {
 
       // The route created a real HomeCubit which is awaiting the repository.
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      expect(find.text('Home'), findsOneWidget);
+      expect(find.text(en.homeTitle), findsOneWidget);
 
       pending.complete(
         HomeDataDto(
@@ -121,10 +123,10 @@ void main() {
 
       // Failure.unexpected localized at build time (English), with no
       // diagnostic leakage.
-      expect(find.text('An error occurred'), findsOneWidget);
+      expect(find.text(en.commonError), findsOneWidget);
       expect(find.text('not-a-date'), findsNothing);
 
-      await tester.tap(find.text('Retry'));
+      await tester.tap(find.text(en.commonRetry));
       await tester.pump();
 
       expect(find.text('Recovered'), findsOneWidget);
@@ -146,27 +148,27 @@ void main() {
 
       // Navigate to the counter route: a fresh CounterCubit is created by the
       // route (default settings through the real service).
-      await tester.tap(find.text('Try the Counter Demo'));
+      await tester.tap(find.text(en.tryCounterDemo));
       await tester.pumpAndSettle();
 
-      expect(find.text('Counter Demo'), findsOneWidget);
+      expect(find.text(en.counterTitle), findsOneWidget);
       expect(find.text('0'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('Increment'));
+      await tester.tap(find.byTooltip(en.counterIncrement));
       await tester.pumpAndSettle();
       expect(find.text('1'), findsOneWidget);
 
       // Back: the counter route's cubit is disposed; the home cubit (still on
       // the stack below) keeps its loaded state.
-      await tester.tap(find.byTooltip('Back'));
+      await tester.tap(find.byTooltip(en.commonBack));
       await tester.pumpAndSettle();
 
       expect(find.text('Flow welcome'), findsOneWidget);
-      expect(find.text('Counter Demo'), findsNothing);
+      expect(find.text(en.counterTitle), findsNothing);
 
       // Pushing the counter route again recreates its state per policy: a new
       // cubit starts at 0, not at the previous visit's 1.
-      await tester.tap(find.text('Try the Counter Demo'));
+      await tester.tap(find.text(en.tryCounterDemo));
       await tester.pumpAndSettle();
       expect(find.text('0'), findsOneWidget);
       expect(find.text('1'), findsNothing);
@@ -189,9 +191,9 @@ void main() {
       );
       await tester.pumpWidget(MyApp(router: router));
       await tester.pumpAndSettle();
-      expect(find.text('Counter Demo'), findsOneWidget);
+      expect(find.text(en.counterTitle), findsOneWidget);
 
-      await tester.tap(find.byTooltip('Back'));
+      await tester.tap(find.byTooltip(en.commonBack));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
@@ -214,20 +216,20 @@ void main() {
       final GoRouter router = await pumpApp(tester);
       await tester.pump();
 
-      await tester.tap(find.text('Try the Counter Demo'));
+      await tester.tap(find.text(en.tryCounterDemo));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('Increment'));
+      await tester.tap(find.byTooltip(en.counterIncrement));
       await tester.pumpAndSettle();
       expect(find.text('3'), findsOneWidget);
 
       // 3 + 3 = 6 is clamped to maxValue 5 by the real CounterService.
-      await tester.tap(find.byTooltip('Increment'));
+      await tester.tap(find.byTooltip(en.counterIncrement));
       await tester.pumpAndSettle();
       expect(find.text('5'), findsOneWidget);
 
       // 5 - 3 = 2.
-      await tester.tap(find.byTooltip('Decrement'));
+      await tester.tap(find.byTooltip(en.counterDecrement));
       await tester.pumpAndSettle();
       expect(find.text('2'), findsOneWidget);
 
@@ -244,13 +246,13 @@ void main() {
       final GoRouter router = await pumpApp(tester);
       await tester.pump();
 
-      await tester.tap(find.text('Try the Counter Demo'));
+      await tester.tap(find.text(en.tryCounterDemo));
       await tester.pumpAndSettle();
 
       // The real repository maps the datasource exception to a typed failure
       // and the real cubit applies the documented default-settings fallback,
       // so the user's increment is not dropped.
-      await tester.tap(find.byTooltip('Increment'));
+      await tester.tap(find.byTooltip(en.counterIncrement));
       await tester.pumpAndSettle();
       expect(find.text('1'), findsOneWidget);
 

@@ -3926,6 +3926,16 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
             "MySecondFeatureCubit",
         )
 
+    def test_34_planted_missing_loading_state_is_caught_by_the_flow_test(self) -> None:
+        """A cubit that no longer emits loading on retry would leave the old
+        error visible during the request: the generated flow test must fail."""
+        self._expect_regression_caught(
+            "lib/features/my_second_feature/presentation/bloc/my_second_feature_cubit.dart",
+            lambda text: re.sub(r"\n\s*onStart: .*\n", "\n", text, count=1),
+            "test/features/my_second_feature/my_second_feature_flow_test.dart",
+            "retry reloads",
+        )
+
     def test_23_third_language_and_regional_variant_resolve(self) -> None:
         """es and fr_CA: the delegates test holds for any added locale."""
         l10n = self.app / "lib" / "core" / "l10n"

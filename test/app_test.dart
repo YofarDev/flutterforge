@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:my_flutter_app/app.dart';
 import 'package:my_flutter_app/core/di/service_locator.dart';
+import 'package:my_flutter_app/core/l10n/generated/app_localizations.dart';
 import 'package:my_flutter_app/core/router/app_router.dart';
 import 'package:my_flutter_app/features/home/data/models/home_data_dto.dart';
 
@@ -16,6 +17,7 @@ import 'support/fake_home_data_source.dart';
 /// Cross-screen flows (navigation, failure/retry, disposal with pending work)
 /// live in `test/features/home/home_flow_test.dart`.
 void main() {
+  final AppLocalizations en = lookupAppLocalizations(const Locale('en'));
   late ScriptedHomeDataSource dataSource;
 
   setUp(() async {
@@ -42,7 +44,7 @@ void main() {
     await tester.pumpWidget(MyApp(router: router));
     await tester.pumpAndSettle();
 
-    expect(find.text('Home'), findsOneWidget);
+    expect(find.text(en.homeTitle), findsOneWidget);
     expect(find.text('Boot smoke'), findsOneWidget);
 
     // Dispose the injected router explicitly and unmount the tree so the
@@ -67,7 +69,7 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('Home'), findsOneWidget);
+    expect(find.text(en.homeTitle), findsOneWidget);
     expect(find.text('Default ownership'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -85,14 +87,14 @@ void main() {
 
     await tester.pumpWidget(const MyApp());
     await tester.pumpAndSettle();
-    expect(find.text('Home'), findsOneWidget);
+    expect(find.text(en.homeTitle), findsOneWidget);
 
     // Navigate to the counter and change its state.
-    await tester.tap(find.text('Try the Counter Demo'));
+    await tester.tap(find.text(en.tryCounterDemo));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Increment'));
+    await tester.tap(find.byTooltip(en.counterIncrement));
     await tester.pumpAndSettle();
-    expect(find.text('Counter Demo'), findsOneWidget);
+    expect(find.text(en.counterTitle), findsOneWidget);
     expect(find.text('1'), findsOneWidget);
 
     // Rebuild the same root element (as a locale/theme change above MyApp
@@ -101,7 +103,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Still on the counter route with its state — not reset to Home/0.
-    expect(find.text('Counter Demo'), findsOneWidget);
+    expect(find.text(en.counterTitle), findsOneWidget);
     expect(find.text('1'), findsOneWidget);
     expect(find.text('Rebuild me'), findsNothing);
 
@@ -138,7 +140,7 @@ void main() {
       );
       await tester.pumpWidget(MyApp(router: router));
       await tester.pumpAndSettle();
-      expect(find.text('Home'), findsOneWidget);
+      expect(find.text(en.homeTitle), findsOneWidget);
       expect(find.text('Reattached'), findsOneWidget);
 
       // Caller-side disposal works.

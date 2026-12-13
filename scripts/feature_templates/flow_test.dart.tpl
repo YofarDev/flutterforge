@@ -71,25 +71,27 @@ void main() {
     expect(find.text(en.{{L10N_DATA_KEY}}('Flow')), findsOneWidget);
   });
 
-  testWidgets('a timeout shows the localized network failure', (
+  // Pins the skeleton's choice: a spinner and no stale error while reloading.
+  // If the screen deliberately keeps data visible during a refresh, change
+  // this test to that contract.
+  testWidgets('a timeout shows the localized failure; retry reloads', (
     WidgetTester tester,
   ) async {
-    await pumpRoute(tester, <Future<{{DATA_SOURCE_RETURN_TYPE}}> Function()>[_timeout]);
-
-    expect(find.text(en.failureNetwork), findsOneWidget);
-    expect(find.text(en.{{L10N_DATA_KEY}}('Flow')), findsNothing);
-  });
-
-  testWidgets('retry after a failure loads the data', (
-    WidgetTester tester,
-  ) async {
+    final Completer<{{DATA_SOURCE_RETURN_TYPE}}> retry =
+        Completer<{{DATA_SOURCE_RETURN_TYPE}}>();
     final _Scripted{{FEATURE_PASCAL}}DataSource dataSource = await pumpRoute(
       tester,
-      <Future<{{DATA_SOURCE_RETURN_TYPE}}> Function()>[_timeout, _success],
+      <Future<{{DATA_SOURCE_RETURN_TYPE}}> Function()>[_timeout, () => retry.future],
     );
     expect(find.text(en.failureNetwork), findsOneWidget);
+    expect(find.text(en.{{L10N_DATA_KEY}}('Flow')), findsNothing);
 
     await tester.tap(find.byIcon(Icons.refresh));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text(en.failureNetwork), findsNothing);
+
+    retry.complete(await _success());
     await tester.pump();
 
     expect(find.text(en.{{L10N_DATA_KEY}}('Flow')), findsOneWidget);
