@@ -1,0 +1,1 @@
+The Home screen button that opens the counter demo should now read "Open the counter demo": it no longer invites the user to "try" the demo. Update its text in every language the app supports, and leave every other text unchanged.
