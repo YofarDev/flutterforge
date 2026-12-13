@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 
 # Add localized strings to Flutter .arb files and regenerate localization files
-# Usage: fstr.sh <keyName> <frString> <enString> [<keyName> <fr> <en>]... [projectPath]
+# Usage: fstr.sh [--update] <keyName> <frString> <enString> [<keyName> <fr> <en>]... [projectPath]
 #
 # Any number of key/FR/EN triples is validated together, written in one pass,
 # and followed by a single `flutter gen-l10n`.
 #
-# Validates that the FR and EN strings use the same {placeholders} before
-# touching either file (gen-l10n rejects mismatches), writes both arb files,
-# then regenerates. Requires: uv, flutter.
+# Validates that the FR and EN strings parse as ICU messages and use the same
+# arguments (name and kind) before touching either file (gen-l10n rejects
+# mismatches), writes both arb files, then regenerates. Requires: uv, flutter.
+#
+# --update changes the text of keys that already exist in both files, keeping
+# their position and @key metadata. It is a flag, not a word: a key may be
+# named "update".
 
 set -e
 
@@ -26,17 +30,23 @@ fi
 
 # Check arguments: triples, optionally followed by the project path.
 usage() {
-    echo "Usage: fstr.sh <keyName> <frString> <enString> [<keyName> <fr> <en>]... [projectPath]"
+    echo "Usage: fstr.sh [--update] <keyName> <frString> <enString> [<keyName> <fr> <en>]... [projectPath]"
     echo ""
     echo "  keyName     - lowerCamelCase localization key (e.g. dashboardWelcome)"
     echo "  frString    - French translation (source of truth)"
     echo "  enString    - English translation"
     echo "  projectPath - Flutter project (defaults to the current directory)"
+    echo "  --update    - change existing keys (FR and EN) instead of adding new ones"
     echo ""
     echo "Example:"
     echo "  fstr.sh myNewKey \"Bonjour\" \"Hello\""
     echo "  fstr.sh titleKey \"Titre\" \"Title\" bodyKey \"Corps\" \"Body\""
 }
+MODE=add
+if [ "${1:-}" = "--update" ]; then
+    MODE=update
+    shift
+fi
 if [ $# -lt 3 ] || [ $(( $# % 3 )) -eq 2 ]; then
     usage
     exit 1
@@ -72,25 +82,37 @@ if [ ! -f "$EN_FILE" ]; then
     exit 1
 fi
 
-# Validate + add the key to both files. Nothing is written unless both files
-# parse as strict JSON (no trailing commas, no duplicate keys), both roots are
-# JSON objects, the key is absent from BOTH files, and the placeholder sets of
-# FR/EN match. Each destination is then replaced from a staged temp file
-# beside it — the two replacements are not a single atomic transaction, but a
-# failure during preparation leaves both files untouched.
-echo -e "${BLUE}Validating and adding $(( ${#TRIPLES[@]} / 3 )) key(s)...${NC}"
+# Validate + add (or update) the keys in both files. Nothing is written unless
+# both files parse as strict JSON (no trailing commas, no duplicate keys), both
+# roots are JSON objects, the keys are absent from BOTH files (present in both
+# for --update), and the FR/EN messages parse with the same (argument, kind)
+# set. Each destination is then replaced from a staged temp file beside it:
+# the two replacements are not a single atomic transaction, but a failure
+# during preparation leaves both files untouched.
+if [ "$MODE" = "update" ]; then
+    echo -e "${BLUE}Validating and updating $(( ${#TRIPLES[@]} / 3 )) key(s)...${NC}"
+else
+    echo -e "${BLUE}Validating and adding $(( ${#TRIPLES[@]} / 3 )) key(s)...${NC}"
+fi
 # Exact previous bytes, so a failing gen-l10n can be rolled back.
 BACKUP_DIR="$(mktemp -d)"
 trap 'rm -rf "$BACKUP_DIR"' EXIT
 cp -p "$FR_FILE" "$BACKUP_DIR/fr.arb"
 cp -p "$EN_FILE" "$BACKUP_DIR/en.arb"
-uv run --no-project python - "$FR_FILE" "$EN_FILE" "${TRIPLES[@]}" <<'EOF'
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FSTR_SCRIPTS="$SCRIPT_DIR" FSTR_MODE="$MODE" FSTR_ROOT="$PROJECT_PATH" \
+uv run --no-project --with 'pyyaml>=6' python - "$FR_FILE" "$EN_FILE" "${TRIPLES[@]}" <<'EOF'
 import json
 import os
 import re
 import sys
 import tempfile
 
+sys.path.insert(0, os.environ["FSTR_SCRIPTS"])
+from internal import arb as arbio  # noqa: E402
+from internal import icu  # noqa: E402
+
+update = os.environ["FSTR_MODE"] == "update"
 fr_file, en_file = sys.argv[1], sys.argv[2]
 triples = [tuple(sys.argv[i:i + 3]) for i in range(3, len(sys.argv), 3)]
 
@@ -98,8 +120,20 @@ def fail(msg):
     print(f"\n[!] {msg}", file=sys.stderr)
     sys.exit(1)
 
-def placeholders(s):
-    return sorted(set(re.findall(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}", s)))
+try:
+    settings = arbio.l10n_settings(os.environ["FSTR_ROOT"])
+except arbio.SettingsError as e:
+    fail(str(e))
+
+def kinds_of(key, label, value):
+    nodes, err = icu.parse_icu(value, settings["relax"], settings["escaping"])
+    if err is not None:
+        fail(f"The {label} message for '{key}' is not a valid ICU message: {err}\n"
+             f"    {label}: {value!r}")
+    return icu.arg_kinds(nodes)
+
+def describe(kinds):
+    return ", ".join(f"{n} ({k})" for n, k in sorted(kinds.items())) or "none"
 
 # Dart reserved words, Object members, and members of the generated
 # AppLocalizations class: a getter with one of these names breaks compilation.
@@ -112,6 +146,7 @@ localeName of delegate supportedLocales localizationsDelegates
 """.split())
 
 seen = set()
+new_kinds = {}
 for key, fr_value, en_value in triples:
     # Key must be a valid Dart identifier (gen-l10n generates a getter from it)
     if not re.fullmatch(r"[a-z][a-zA-Z0-9]*", key):
@@ -122,42 +157,31 @@ for key, fr_value, en_value in triples:
     if key in RESERVED_KEYS:
         fail(f"Key '{key}' is a Dart reserved word or a member of the generated "
              f"AppLocalizations class; choose another name.")
-    # FR and EN must use identical placeholders, or gen-l10n will fail later
-    if placeholders(fr_value) != placeholders(en_value):
+    # FR and EN must parse and use identical arguments (name and kind), or
+    # gen-l10n will fail later
+    fr_kinds = kinds_of(key, "FR", fr_value)
+    en_kinds = kinds_of(key, "EN", en_value)
+    if fr_kinds != en_kinds:
         fail(
-            f"Placeholder mismatch between FR and EN strings for '{key}':\n"
-            f"    FR: {placeholders(fr_value) or 'none'}\n"
-            f"    EN: {placeholders(en_value) or 'none'}"
+            f"Argument mismatch between FR and EN strings for '{key}':\n"
+            f"    FR: {describe(fr_kinds)}\n"
+            f"    EN: {describe(en_kinds)}"
         )
-
-class DuplicateKeyError(Exception):
-    pass
-
-def reject_constant(value):
-    raise ValueError(f"Non-JSON numeric constant: {value}")
-
-def _object_pairs(pairs):
-    result = {}
-    for k, v in pairs:
-        if k in result:
-            raise DuplicateKeyError(k)
-        result[k] = v
-    return result
+    new_kinds[key] = en_kinds
 
 def load(path):
     """Strict JSON parse: values preserved verbatim, duplicate keys rejected
     so reserialization can never silently discard a translation."""
-    with open(path, 'r', encoding='utf-8') as f:
-        try:
-            return json.load(f, object_pairs_hook=_object_pairs,
-                             parse_constant=reject_constant)
-        except DuplicateKeyError as e:
-            fail(f"Duplicate JSON key '{e.args[0]}' in {path}.\n"
+    data, err = arbio.load_strict(path)
+    if err is not None:
+        if err.startswith("duplicate key"):
+            name = err[len("duplicate key "):].strip('"')
+            fail(f"Duplicate JSON key '{name}' in {path}.\n"
                  f"Fix the file manually, then retry.")
-        except json.JSONDecodeError as e:
-            fail(f"JSON Decode Error in {path}: {e}\nFix the file manually, then retry.")
-        except ValueError as e:
-            fail(f"Invalid JSON in {path}: {e}\nFix the file manually, then retry.")
+        if err == "root is not a JSON object":
+            fail(f"Root of {path} is not a JSON object.")
+        fail(f"{err} (in {path})\nFix the file manually, then retry.")
+    return data
 
 def serialize(path, data):
     """Serialize to a staged temp file beside the destination; returns its path."""
@@ -178,18 +202,31 @@ def serialize(path, data):
 fr_data = load(fr_file)
 en_data = load(en_file)
 
-for path, data in ((fr_file, fr_data), (en_file, en_data)):
-    if not isinstance(data, dict):
-        fail(f"Root of {path} is not a JSON object.")
-
 for key, fr_value, en_value in triples:
-    if key in fr_data:
-        fail(f"Key '{key}' already exists in {os.path.basename(fr_file)}.")
-    if key in en_data:
-        fail(f"Key '{key}' already exists in {os.path.basename(en_file)}.")
+    if update:
+        if key not in fr_data or key not in en_data:
+            fail(f"Key '{key}' does not exist in both ARB files; "
+                 f"add it with ./scripts/fstr.sh {key} \"...\" \"...\"")
+        for path, data in ((fr_file, fr_data), (en_file, en_data)):
+            meta = data.get("@" + key)
+            if isinstance(meta, dict) and isinstance(meta.get("placeholders"), dict):
+                declared = set(meta["placeholders"])
+                used = set(new_kinds[key])
+                if declared != used:
+                    fail(
+                        f"The new text of '{key}' uses arguments "
+                        f"{sorted(used) or 'none'} but '@{key}.placeholders' in "
+                        f"{os.path.basename(path)} declares {sorted(declared) or 'none'}.\n"
+                        f"    Edit '@{key}.placeholders' in the ARB files first, then retry."
+                    )
+    else:
+        if key in fr_data:
+            fail(f"Key '{key}' already exists in {os.path.basename(fr_file)}.")
+        if key in en_data:
+            fail(f"Key '{key}' already exists in {os.path.basename(en_file)}.")
 
-# Insertion order: keep every existing entry (values and @key metadata) and
-# append the new keys.
+# Insertion order: keep every existing entry (values and @key metadata). New
+# keys are appended; updated keys keep their position.
 for key, fr_value, en_value in triples:
     fr_data[key] = fr_value
     en_data[key] = en_value
@@ -217,8 +254,14 @@ if ! flutter gen-l10n; then
     cp -p "$BACKUP_DIR/fr.arb" "$FR_FILE"
     cp -p "$BACKUP_DIR/en.arb" "$EN_FILE"
     echo -e "${RED}Error: 'flutter gen-l10n' FAILED (check the message syntax, e.g. ICU plural/select).${NC}"
-    echo -e "${YELLOW}    Both ARB files were restored to their previous content; nothing was added.${NC}"
+    echo -e "${YELLOW}    Both ARB files were restored to their previous content; nothing was changed.${NC}"
     exit 1
 fi
 
-echo -e "${GREEN}✓ Added $(( ${#TRIPLES[@]} / 3 )) localization key(s).${NC}"
+if [ "$MODE" = "update" ]; then
+    TOTAL_ARB=$(ls "$L10N_DIR"/*.arb | wc -l | tr -d ' ')
+    echo "FSTR ok updated=$(( ${#TRIPLES[@]} / 3 )) other_locales_unchanged=$(( TOTAL_ARB - 2 ))"
+    echo "Other locales keep their old text: ./scripts/farb.sh diff --lang <xx> --json lists what to retranslate."
+else
+    echo -e "${GREEN}✓ Added $(( ${#TRIPLES[@]} / 3 )) localization key(s).${NC}"
+fi
