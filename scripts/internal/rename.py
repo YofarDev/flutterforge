@@ -15,9 +15,11 @@ final hash check and the first write (tests use it to simulate a concurrent
 edit).
 """
 
+import collections
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +30,8 @@ from internal import arb as arbio  # noqa: E402
 
 FDART = "scripts/fdart.dart"
 SNAPSHOT = ".dart_tool/flutterforge/fdart.dill"
+# The folders that hold the app's Dart code (same list as fdart.dart).
+SEARCH_DIRS = ("lib", "test", "integration_test", "test_driver")
 
 
 class RenameError(Exception):
@@ -81,7 +85,7 @@ def top_level_keys(text):
 def plan_arb(root, settings, old, new):
     """{path: (original bytes, [(start, end, replacement)])} for the ARB files
     that hold `old`. Refuses when `new` exists in any ARB file."""
-    arb_dir = os.path.join(root, settings["arb_dir"])
+    arb_dir = os.path.normpath(os.path.join(root, settings["arb_dir"]))
     if not os.path.isdir(arb_dir):
         raise RenameError("The ARB directory %s does not exist." % settings["arb_dir"])
     files = sorted(
@@ -127,18 +131,31 @@ def plan_arb(root, settings, old, new):
 
 
 def _stamp(root):
+    """Hash of everything the snapshot depends on: fdart.dart, pubspec.lock and
+    the Dart SDK (a snapshot from another SDK is refused by the VM)."""
     digest = hashlib.sha256()
     for name in (FDART, "pubspec.lock"):
         path = os.path.join(root, name)
         digest.update(read_bytes(path) if os.path.isfile(path) else b"")
+    version = subprocess.run(["dart", "--version"], cwd=root, capture_output=True, text=True)
+    digest.update((version.stdout + version.stderr).encode("utf-8"))
     return digest.hexdigest()
+
+
+def _write_atomic_text(path, text):
+    temp = "%s.tmp-%d" % (path, os.getpid())
+    with open(temp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(temp, path)
 
 
 def fdart_command(root):
     """`dart <kernel snapshot>` when a current snapshot can be had, else
     `dart run scripts/fdart.dart`. A cold `dart run` compiles the analyzer for
-    about 5 s; the snapshot starts in 0.2 s and is rebuilt when fdart.dart or
-    pubspec.lock changes."""
+    about 5 s; the snapshot starts in 0.2 s and is rebuilt when fdart.dart,
+    pubspec.lock or the Dart SDK changes. The snapshot is compiled to a
+    temporary file and moved into place, so a concurrent run never loads a
+    half-written one."""
     snapshot = os.path.join(root, SNAPSHOT)
     stamp_file = snapshot + ".stamp"
     stamp = _stamp(root)
@@ -148,16 +165,17 @@ def fdart_command(root):
             current = f.read().strip() == stamp
     if not current:
         os.makedirs(os.path.dirname(snapshot), exist_ok=True)
-        if os.path.isfile(snapshot):
-            os.unlink(snapshot)
+        temp = "%s.tmp-%d" % (snapshot, os.getpid())
         result = subprocess.run(
-            ["dart", "compile", "kernel", FDART, "-o", snapshot],
+            ["dart", "compile", "kernel", FDART, "-o", temp],
             cwd=root, capture_output=True, text=True,
         )
-        if result.returncode == 0 and os.path.isfile(snapshot):
-            with open(stamp_file, "w", encoding="utf-8") as f:
-                f.write(stamp + "\n")
+        if result.returncode == 0 and os.path.isfile(temp):
+            os.replace(temp, snapshot)
+            _write_atomic_text(stamp_file, stamp + "\n")
             current = True
+        elif os.path.exists(temp):
+            os.unlink(temp)
     if current:
         return ["dart", snapshot]
     return ["dart", "run", FDART]
@@ -166,10 +184,22 @@ def fdart_command(root):
 def dart_refs(root, key):
     if not os.path.isfile(os.path.join(root, FDART)):
         raise RenameError("%s is missing." % FDART)
+    command = fdart_command(root)
     result = subprocess.run(
-        fdart_command(root) + ["l10n-refs", key, "--json"],
-        cwd=root, capture_output=True, text=True,
+        command + ["l10n-refs", key, "--json"], cwd=root, capture_output=True, text=True,
     )
+    if result.returncode not in (0, 1, 64) and command[1] != "run":
+        # Not one of fdart's own exit codes: the snapshot itself may be unusable
+        # (for instance built by another Dart SDK). Drop it and use `dart run`.
+        for name in (SNAPSHOT, SNAPSHOT + ".stamp"):
+            try:
+                os.unlink(os.path.join(root, name))
+            except OSError:
+                pass
+        result = subprocess.run(
+            ["dart", "run", FDART, "l10n-refs", key, "--json"],
+            cwd=root, capture_output=True, text=True,
+        )
     if result.returncode != 0:
         raise RenameError(
             "fdart l10n-refs failed (exit %d):\n%s"
@@ -187,23 +217,32 @@ def dart_refs(root, key):
 # --- Planning -------------------------------------------------------------------
 
 
+def is_generated(root, settings, path):
+    """gen-l10n output: `<output-localization-file>` and `<stem>_<locale>.dart`
+    in the output folder. Hand-written Dart sharing that folder is not."""
+    out_dir = settings["output_dir"] or settings["arb_dir"]
+    if os.path.dirname(path) != os.path.normpath(os.path.join(root, out_dir)):
+        return False
+    name = os.path.basename(path)
+    stem = os.path.splitext(settings["output_file"])[0]
+    return name == settings["output_file"] or (
+        name.startswith(stem + "_") and name.endswith(".dart")
+    )
+
+
 def tree_hashes(root, settings):
-    """Content hash of every ARB file and every Dart file of lib/ and test/
-    (the generated folder excluded: it is rewritten by gen-l10n)."""
-    skip = None
-    if settings["output_dir"]:
-        skip = os.path.normpath(os.path.join(root, settings["output_dir"]))
+    """Content hash of every ARB file and every Dart file of the app's code
+    folders (generated files excluded: gen-l10n rewrites them)."""
     hashes = {}
-    arb_dir = os.path.join(root, settings["arb_dir"])
-    for folder in (arb_dir, os.path.join(root, "lib"), os.path.join(root, "test")):
-        for base, dirs, names in os.walk(folder):
-            if os.path.normpath(base) == skip:
-                dirs[:] = []
-                continue
+    folders = [os.path.join(root, settings["arb_dir"])]
+    folders += [os.path.join(root, d) for d in SEARCH_DIRS]
+    for folder in folders:
+        for base, _dirs, names in os.walk(folder):
             for name in names:
                 if name.endswith((".dart", ".arb")):
-                    path = os.path.join(base, name)
-                    hashes[path] = sha(read_bytes(path))
+                    path = os.path.normpath(os.path.join(base, name))
+                    if not is_generated(root, settings, path):
+                        hashes[path] = sha(read_bytes(path))
     return hashes
 
 
@@ -251,9 +290,13 @@ def build_plan(root, old, new):
     if tree_hashes(root, settings) != before:
         raise RenameError("Files changed while the plan was computed; re-run the preview.")
     dart = plan_dart(root, refs, old)
-    touched = dict.fromkeys(list(arb) + list(dart))
-    for path in touched:
-        touched[path] = before.get(path) or sha(read_bytes(path))
+    # Each hash comes from the very bytes the edits were computed from.
+    touched = {}
+    for path, (raw, _spans) in list(arb.items()) + list(dart.items()):
+        touched[path] = sha(raw)
+        if before.get(path, touched[path]) != touched[path]:
+            raise RenameError("%s changed while the plan was computed; re-run the preview."
+                              % os.path.relpath(path, root))
     return {
         "settings": settings,
         "arb": arb,
@@ -323,24 +366,53 @@ def write_atomic(path, data):
 
 
 def analyze_errors(root):
-    """ERROR lines of `dart analyze` over lib/ and test/, or None if it could
-    not run at all."""
-    folders = [f for f in ("lib", "test") if os.path.isdir(os.path.join(root, f))]
+    """The errors of `dart analyze` over the app's code folders, as a list of
+    (code, file, message), or None if it could not run at all. Line numbers are
+    left out on purpose: a rename never moves a line, and comparing the errors
+    themselves (not their count) cannot let a new error hide behind a fixed one."""
+    folders = [f for f in SEARCH_DIRS if os.path.isdir(os.path.join(root, f))]
     result = subprocess.run(
         ["dart", "analyze", "--format=machine"] + folders,
         cwd=root, capture_output=True, text=True,
     )
     if result.returncode not in (0, 1, 2, 3):
         return None
-    return [l for l in (result.stdout + result.stderr).splitlines() if l.startswith("ERROR|")]
+    errors = []
+    for line in (result.stdout + result.stderr).splitlines():
+        if not line.startswith("ERROR|"):
+            continue
+        parts = re.split(r"(?<!\\)\|", line)
+        if len(parts) < 8:
+            errors.append((line, "", ""))
+            continue
+        path = os.path.normpath(os.path.join(root, parts[3]))
+        errors.append((parts[2], os.path.relpath(path, root), "|".join(parts[7:])))
+    return errors
+
+
+def new_errors(before, after, old, new):
+    """The errors of `after` that are not in `before` (as a multiset). The new
+    key name is mapped back to the old one so that a pre-existing error that
+    merely quotes the renamed key does not count as new."""
+    remaining = collections.Counter(before)
+    fresh = []
+    for code, path, message in after:
+        entry = (code, path, message.replace(new, old))
+        if remaining[entry] > 0:
+            remaining[entry] -= 1
+        else:
+            fresh.append((code, path, message))
+    return fresh
 
 
 def run_gen_l10n(root):
     return subprocess.run(["flutter", "gen-l10n"], cwd=root).returncode == 0
 
 
-def restore(root, backups, written, plan):
-    """Restore the files that still hold exactly what the rename wrote."""
+def restore(root, backups, written):
+    """Restore the files that still hold exactly what the rename wrote. A file
+    that is back to its original content is skipped; one that holds anything
+    else (someone else's edit) is left alone and reported."""
     restored, left = [], []
     for path in written:
         original = backups[path]
@@ -353,13 +425,16 @@ def restore(root, backups, written, plan):
         if current == written[path]:
             write_atomic(path, original)
             restored.append(rel)
-        else:
+        elif current != sha(original):
             left.append(rel)
     return restored, left
 
 
+class ApplyFailed(Exception):
+    """The apply failed after writing; the message says what was restored."""
+
+
 def apply_plan(root, old, new, plan):
-    settings = plan["settings"]
     # Baseline analyzer errors, so only NEW errors fail the rename.
     baseline = analyze_errors(root)
     # Final check, right before writing: nothing touched may have changed.
@@ -378,50 +453,66 @@ def apply_plan(root, old, new, plan):
     for path, (raw, spans) in plan["dart"].items():
         outputs[path] = (raw, apply_dart(raw, spans, old, new))
 
+    # The backups are kept (with an index) whenever the apply does not succeed.
     backup_dir = tempfile.mkdtemp(prefix="fstr-rename-")
     backups, written = {}, {}
-    try:
-        for path, (raw, _) in outputs.items():
-            backups[path] = raw
-            with open(os.path.join(backup_dir, sha(path.encode())), "wb") as f:
-                f.write(raw)
-        # ARB first, then Dart; each file's edits already run last offset to first.
-        for path in list(plan["arb"]) + list(plan["dart"]):
-            try:
-                write_atomic(path, outputs[path][1])
-                written[path] = sha(outputs[path][1])
-            except OSError as e:
-                restored, left = restore(root, backups, written, plan)
-                raise RenameError(
-                    "Writing %s failed (%s). Restored: %s. Left alone: %s."
-                    % (os.path.relpath(path, root), e, ", ".join(restored) or "none",
-                       ", ".join(left) or "none")
-                )
+    index = {}
+    for n, (path, (raw, _)) in enumerate(sorted(outputs.items())):
+        name = "%03d-%s" % (n, os.path.basename(path))
+        index[path] = name
+        with open(os.path.join(backup_dir, name), "wb") as f:
+            f.write(raw)
+        backups[path] = raw
+    with open(os.path.join(backup_dir, "index.json"), "w", encoding="utf-8") as f:
+        json.dump(index, f, indent=2)
 
-        problem = None
+    gen_ok = False
+    try:
+        for path in list(plan["arb"]) + list(plan["dart"]):
+            written[path] = sha(outputs[path][1])  # recorded first: an interrupt may land after the write
+            write_atomic(path, outputs[path][1])
+
         gen_ok = run_gen_l10n(root)
+        problem = None
         if not gen_ok:
             problem = "'flutter gen-l10n' FAILED (check the message syntax, e.g. ICU plural/select)."
         else:
             errors = analyze_errors(root)
             if errors is None:
                 problem = "'dart analyze' could not run."
-            elif len(errors) > len(baseline or []):
-                problem = "the analyzer reports %d new error(s):\n    %s" % (
-                    len(errors) - len(baseline or []), "\n    ".join(errors[:10]))
+            else:
+                fresh = new_errors(baseline or [], errors, old, new)
+                if fresh:
+                    problem = "the analyzer reports %d new error(s):\n    %s" % (
+                        len(fresh),
+                        "\n    ".join("%s %s: %s" % (c, f, m) for c, f, m in fresh[:10]),
+                    )
         if problem:
-            restored, left = restore(root, backups, written, plan)
-            msg = "Rename failed: %s\n    Restored: %s." % (problem, ", ".join(restored) or "none")
-            if left:
-                msg += (
-                    "\n    Left alone (edited by someone else since the rename wrote them, "
-                    "still holding the new key or their own edits): %s" % ", ".join(left)
-                )
-            elif gen_ok:
-                run_gen_l10n(root)  # the generated files follow the restored ARB files
+            raise ApplyFailed(problem)
+    except BaseException as failure:
+        restored, left = restore(root, backups, written)
+        if not any(name.endswith(".arb") for name in left):
+            # Every ARB file is back: regenerate so the generated class matches.
+            run_gen_l10n(root)
+        if isinstance(failure, ApplyFailed):
+            reason = str(failure)
+        elif isinstance(failure, KeyboardInterrupt):
+            reason = "interrupted"
+        else:
+            reason = "%s: %s" % (type(failure).__name__, failure)
+        msg = "Rename failed: %s\n    Restored: %s." % (reason, ", ".join(restored) or "none")
+        if left:
+            msg += (
+                "\n    Left alone (edited by someone else since the rename wrote them, "
+                "still holding the new key or their own edits): %s" % ", ".join(left)
+            )
+        msg += ("\n    The original files are kept in %s (index.json maps each path to its backup)."
+                % backup_dir)
+        if isinstance(failure, (ApplyFailed, OSError)):
             raise RenameError(msg)
-    finally:
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        print("\n[!] %s" % msg, file=sys.stderr)
+        raise
+    shutil.rmtree(backup_dir, ignore_errors=True)
 
     print("FSTR ok renamed=%s->%s arb_files=%d dart_edits=%d" % (
         old, new, len(plan["arb"]), sum(len(s) for _, s in plan["dart"].values())))

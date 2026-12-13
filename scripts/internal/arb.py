@@ -72,8 +72,8 @@ def load_strict(path):
 def l10n_settings(root):
     """Settings from <root>/l10n.yaml with gen-l10n defaults.
 
-    Returns {"arb_dir", "template", "output_dir", "relax", "escaping"};
-    output_dir is None when l10n.yaml sets none. Raises SettingsError.
+    Returns {"arb_dir", "template", "output_dir", "output_file", "relax",
+    "escaping"}; output_dir is None when l10n.yaml sets none. Raises SettingsError.
     """
     import yaml
 
@@ -95,6 +95,7 @@ def l10n_settings(root):
         "arb_dir": arb_dir,
         "template": template,
         "output_dir": settings.get("output-dir"),
+        "output_file": settings.get("output-localization-file") or "app_localizations.dart",
         "relax": settings.get("relax-syntax", False) is True,
         "escaping": settings.get("use-escaping", False) is True,
     }

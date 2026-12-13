@@ -24,6 +24,7 @@ import 'package:analyzer/dart/analysis/analysis_context.dart';
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
@@ -68,6 +69,9 @@ class FdartException implements Exception {
 
 // --- Shared helpers -----------------------------------------------------------
 
+/// The folders that hold an app's Dart code, in the order they are analyzed.
+const List<String> searchableFolders = <String>['lib', 'test', 'integration_test', 'test_driver'];
+
 /// An app: its root folder and Dart package name.
 class AppContext {
   AppContext._(this.root, this.packageName);
@@ -98,6 +102,10 @@ class AppContext {
   }
 
   String path(String relative) => p.normalize(p.join(root, relative));
+
+  /// The folders among [candidates] that exist in the app.
+  List<String> existingFolders(List<String> candidates) =>
+      candidates.where((String f) => Directory(path(f)).existsSync()).toList();
 
   /// Opens an analysis context over the given folders (relative to the root).
   AnalysisContextCollection openCollection(List<String> folders) {
@@ -155,6 +163,7 @@ Future<int> _l10nRefs(List<String> args) async {
   }
   final String key = positional.single;
   final AppContext app = AppContext.discover();
+  final List<String> searchFolders = app.existingFolders(searchableFolders);
   final Map<String, String> l10n = readL10nYaml(app.root);
 
   // The target class is identified by its library URI and its name, both from
@@ -164,6 +173,13 @@ Future<int> _l10nRefs(List<String> args) async {
   final String outputClass = l10n['output-class'] ?? 'AppLocalizations';
   final String generatedPath = app.path(p.join(outputDir, outputFile));
   final String generatedDir = app.path(outputDir);
+  // gen-l10n writes `<file>` and `<stem>_<locale>.dart` into the output folder;
+  // hand-written Dart that shares the folder (output-dir == arb-dir) is searched.
+  final String generatedStem = p.basenameWithoutExtension(outputFile);
+  bool isGenerated(String file) =>
+      p.dirname(file) == generatedDir &&
+      (p.basename(file) == outputFile ||
+          (p.basename(file).startsWith('${generatedStem}_') && file.endsWith('.dart')));
   final String libPrefix = '${app.path('lib')}${p.separator}';
   final String targetUri = generatedPath.startsWith(libPrefix)
       ? 'package:${app.packageName}/${p.relative(generatedPath, from: app.path('lib')).replaceAll(r'\', '/')}'
@@ -174,9 +190,31 @@ Future<int> _l10nRefs(List<String> args) async {
     );
   }
 
-  final AnalysisContextCollection collection = app.openCollection(<String>['lib', 'test']);
+  final AnalysisContextCollection collection = app.openCollection(searchFolders);
   try {
     final _TargetMatcher matcher = _TargetMatcher(targetUri, outputClass);
+
+    // The generated class must declare the key (as a getter or a method);
+    // resolving the library directly also proves the class exists, whether or
+    // not any code uses the key.
+    final SomeLibraryElementResult library = await collection
+        .contextFor(generatedPath)
+        .currentSession
+        .getLibraryByUri(targetUri);
+    final ClassElement? targetClass =
+        library is LibraryElementResult ? library.element.getClass(outputClass) : null;
+    if (targetClass == null) {
+      throw FdartException(
+        'the generated class $outputClass was not found in $targetUri: '
+        'run ./scripts/fcodegen.sh --l10n first.',
+      );
+    }
+    if (targetClass.getGetter(key) == null && targetClass.getMethod(key) == null) {
+      throw FdartException(
+        '$outputClass has no getter or method "$key": the generated code is out of '
+        'date with the ARB files. Run ./scripts/fcodegen.sh --l10n first.',
+      );
+    }
     final List<Map<String, Object?>> edits = <Map<String, Object?>>[];
     final List<Map<String, Object?>> manual = <Map<String, Object?>>[];
 
@@ -184,9 +222,9 @@ Future<int> _l10nRefs(List<String> args) async {
       final List<String> files = context.contextRoot
           .analyzedFiles()
           .where((String f) => f.endsWith('.dart'))
-          .where((String f) => !p.isWithin(generatedDir, f))
+          .where((String f) => !isGenerated(f))
           .where(
-            (String f) => p.isWithin(app.path('lib'), f) || p.isWithin(app.path('test'), f),
+            (String f) => searchFolders.any((String d) => p.isWithin(app.path(d), f)),
           )
           .toList()
         ..sort();
@@ -198,13 +236,6 @@ Future<int> _l10nRefs(List<String> args) async {
         edits.addAll(visitor.edits);
         manual.addAll(visitor.manual);
       }
-    }
-
-    if (!matcher.targetSeen) {
-      throw FdartException(
-        'the generated class $outputClass was not found in $targetUri: '
-        'run `flutter gen-l10n`.',
-      );
     }
 
     final Map<String, Object?> output = <String, Object?>{
@@ -220,42 +251,26 @@ Future<int> _l10nRefs(List<String> args) async {
   }
 }
 
-/// Decides whether an element is a member of the generated localization class
-/// (or an override of it in a generated subclass).
+/// Decides whether an element is a member of the generated localization class,
+/// or an override of it in any class that extends or implements it: the
+/// generated subclasses (AppLocalizationsEn, ...) and test doubles such as
+/// `class FakeL10n extends AppLocalizationsEn`.
 class _TargetMatcher {
-  _TargetMatcher(this.uri, this.className)
-    : generatedPrefix = uri.substring(0, uri.lastIndexOf('/') + 1);
+  _TargetMatcher(this.uri, this.className);
 
   final String uri;
   final String className;
 
-  /// The library URI prefix of the generated folder (subclasses live there).
-  final String generatedPrefix;
-
-  /// Set once any element of the target class has been resolved: proof that the
-  /// class exists at [uri] and is what the code uses.
-  bool targetSeen = false;
-
   bool _isTargetClass(InterfaceElement e) =>
       e.name == className && e.library.uri.toString() == uri;
+
+  bool isTargetOrSubtype(InterfaceElement e) =>
+      _isTargetClass(e) || e.allSupertypes.any((InterfaceType t) => _isTargetClass(t.element));
 
   bool isTargetMember(Element? element) {
     if (element == null) return false;
     final Element? owner = element.baseElement.enclosingElement;
-    if (owner is! InterfaceElement) return false;
-    if (_isTargetClass(owner)) {
-      targetSeen = true;
-      return true;
-    }
-    // An override in a generated subclass (AppLocalizationsEn, ...).
-    if (!owner.library.uri.toString().startsWith(generatedPrefix)) return false;
-    for (final InterfaceType type in owner.allSupertypes) {
-      if (_isTargetClass(type.element)) {
-        targetSeen = true;
-        return true;
-      }
-    }
-    return false;
+    return owner is InterfaceElement && isTargetOrSubtype(owner);
   }
 }
 
@@ -279,7 +294,7 @@ class _RefVisitor extends RecursiveAstVisitor<void> {
           ..._location(unit, root, node.offset),
           'length': node.length,
         });
-      } else if (element == null && _isDynamicMember(node)) {
+      } else if (element == null && _isMemberAccess(node)) {
         manual.add(<String, Object?>{
           ..._location(unit, root, node.offset),
           'kind': 'dynamic-receiver',
@@ -288,6 +303,32 @@ class _RefVisitor extends RecursiveAstVisitor<void> {
       }
     }
     super.visitSimpleIdentifier(node);
+  }
+
+  /// `@override String get key => ...` / `String key(int n) => ...` in a class
+  /// that extends or implements the localization class (a test double).
+  @override
+  void visitMethodDeclaration(MethodDeclaration node) {
+    if (node.name.lexeme == key && matcher.isTargetMember(node.declaredFragment?.element)) {
+      _addToken(node.name);
+    }
+    super.visitMethodDeclaration(node);
+  }
+
+  /// `final String key = ...;` in such a class.
+  @override
+  void visitVariableDeclaration(VariableDeclaration node) {
+    if (node.name.lexeme == key && matcher.isTargetMember(node.declaredFragment?.element)) {
+      _addToken(node.name);
+    }
+    super.visitVariableDeclaration(node);
+  }
+
+  void _addToken(Token name) {
+    edits.add(<String, Object?>{
+      ..._location(unit, root, name.offset),
+      'length': name.length,
+    });
   }
 
   @override
@@ -302,22 +343,15 @@ class _RefVisitor extends RecursiveAstVisitor<void> {
     super.visitSimpleStringLiteral(node);
   }
 
-  /// `x.key` / `x.key(...)` where `x` is `dynamic` or unresolved.
-  bool _isDynamicMember(SimpleIdentifier node) {
+  /// `x.key` / `x.key(...)`, whatever the receiver. Only called for an
+  /// identifier the analyzer could not resolve, so the receiver is `dynamic`,
+  /// unresolved, or a type that lacks the member.
+  bool _isMemberAccess(SimpleIdentifier node) {
     final AstNode? parent = node.parent;
-    final Expression? receiver;
-    if (parent is PrefixedIdentifier && parent.identifier == node) {
-      receiver = parent.prefix;
-    } else if (parent is PropertyAccess && parent.propertyName == node) {
-      receiver = parent.realTarget;
-    } else if (parent is MethodInvocation && parent.methodName == node) {
-      receiver = parent.realTarget;
-    } else {
-      return false;
-    }
-    if (receiver == null) return false;
-    final DartType? type = receiver.staticType;
-    return type == null || type is DynamicType || type is InvalidType;
+    if (parent is PrefixedIdentifier) return parent.identifier == node;
+    if (parent is PropertyAccess) return parent.propertyName == node;
+    if (parent is MethodInvocation) return parent.methodName == node && parent.realTarget != null;
+    return false;
   }
 
   String _lineText(int offset) {
