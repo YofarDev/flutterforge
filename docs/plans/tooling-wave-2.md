@@ -4,8 +4,8 @@ Status: 2026-12-13, revision 3. **Steps 0–11 are implemented on branch
 `tooling-wave-2`** (on top of `review-followups`) and merged into `main`
 (fast-forward to `b9beb22`). Every step was verified in a generated app; steps 6, 8 and 9 had an
 independent review whose findings were fixed before merging. The benchmark
-measurement (step 11, "Measure") has not been run yet: it is a set of paid
-agent sessions and waits for the owner's go-ahead.
+measurement (step 11, "Measure") ran on 2026-12-13 with GLM-5.3-Flash through
+zcode; the table is below.
 
 | Step | Commit (merge into `tooling-wave-2`) |
 | --- | --- |
@@ -24,7 +24,52 @@ agent sessions and waits for the owner's go-ahead.
 
 `verify_template.sh --full` is green at `756bc36` (300 tests, 1 skipped).
 
-Before/after benchmark table: to be filled after the paid runs.
+### Benchmark, before / after
+
+Engine `zcode`, GLM-5.3-Flash, 2 runs per side: `ee0644f` (before the wave)
+against `57fa9ab` (after). Results: `tools/agent_bench/results/2026-12-13-*`.
+zcode gives only a total token count (input + output, about 97 % cache reads).
+Each cell: accept / tokens / minutes, run 1 then run 2.
+
+| Task | Before (`ee0644f`) | After (`57fa9ab`) | Read |
+| --- | --- | --- | --- |
+| 01 static help | ✓ 1.04M 10.4 · ✓ 0.85M 6.3 | ✓ 1.07M 8.2 · ✓ 1.02M 7.6 | Neutral |
+| 02 invoice list | ✓ 3.15M 15.2 · ✓ 3.15M 18.9 | ✓ 6.01M 26.7 · ✓ 5.11M 30.6 | **Worse**: +76 % tokens |
+| 04 Spanish | ✗ 1.31M 9.7 · ✓ 2.50M 10.3 | ✗ 0.98M 2.5 · ✗ 1.09M 16.1 (rate limit) | Not comparable |
+| 06 update source text | ✓ 0.39M 3.3 · ✓ 0.38M 3.2 | ✓ 0.48M 2.5 · ✓ 0.81M 3.3 | Worse on tokens; small task |
+| 07 three features | ✓ 9.95M 34.1 · ✗ 4.61M 30.7 (rate limit) | ✓ 6.30M 20.0 · ✓ 5.48M 34.5 (rate limit) | **Better**: −37 % tokens, −41 % time on the complete runs |
+
+What the session logs (`~/.zcode-executor/runs/<id>/events.jsonl`) show:
+
+- **07**: both "after" runs used `fgen --batch` and ran no `gen-l10n` or
+  `build_runner` by hand. The "before" run that completed ran `fgen` 4 times,
+  `gen-l10n` twice, `build_runner` once and `ftest` 15 times. This is the
+  expected effect.
+- **06**: both "after" runs used `fstr --update` as intended. The extra tokens
+  come from exploration (`fmap`, `farb` twice), not from reading ARB files.
+  The expected saving does not show on a three-line change.
+- **02**: the "after" agents ran many of the new checks on top of the gate:
+  `fgen --check`, `flayout`, `fl10n --changed`, `fcheck`, `fverify` up to 3
+  times, `fcodegen` 3 times, `ftest` 5 times. Tokens and time grew with them.
+  A larger tool catalogue makes GLM flash over-verify. Follow-up: say in
+  `AGENTS.md` that the advisory scans are for when their question comes up,
+  and that `fverify --fix` once at the end is the gate. Then measure 02 again.
+- **04**: neither side is meaningful. The app-localization skill hands the
+  translation to a background translator agent, and a single headless zcode
+  turn ends while it waits ("waiting on the translator agent"). The task needs
+  a different setup for zcode (translate inline) before it measures anything.
+
+Measurement caveats:
+
+- Three runs were cut short by GLM rate limits (`1302`, HTTP 429). Their
+  tokens were recovered from the session logs. The "after" 07 run 2 still
+  passed both checks.
+- zcode's permission reviewer often failed to parse its own "allow" verdict
+  (`review-failed`) and escalated to a human. The runner denies every
+  escalation, so legitimate calls were refused: 8 before and 15 after,
+  including `fmap.sh`, `fl10n --changed` and a `fgen --batch` YAML written
+  under `/tmp`. This penalizes the "after" side slightly.
+- Two runs per side on a weak model: differences under about 30 % are noise.
 
 Original status (before implementation): prerequisites had landed.
 `docs/plans/review-followups.md` phases 1–8 (all but 8.1, the benchmark
