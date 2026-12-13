@@ -363,7 +363,9 @@ class _RefVisitor extends RecursiveAstVisitor<void> {
     final AstNode? parent = node.parent;
     if (parent is PrefixedIdentifier) return parent.identifier == node;
     if (parent is PropertyAccess) return parent.propertyName == node;
-    if (parent is MethodInvocation) return parent.methodName == node && parent.realTarget != null;
+    if (parent is MethodInvocation) {
+      return parent.methodName == node && parent.realTarget != null;
+    }
     return false;
   }
 
@@ -394,8 +396,12 @@ class _ApiFile {
 
   bool allows(String name) => chains.any(
     (List<Combinator> chain) => chain.every((Combinator c) {
-      if (c is ShowCombinator) return c.shownNames.any((SimpleIdentifier n) => n.name == name);
-      if (c is HideCombinator) return !c.hiddenNames.any((SimpleIdentifier n) => n.name == name);
+      if (c is ShowCombinator) {
+        return c.shownNames.any((SimpleIdentifier n) => n.name == name);
+      }
+      if (c is HideCombinator) {
+        return !c.hiddenNames.any((SimpleIdentifier n) => n.name == name);
+      }
       return true;
     }),
   );
@@ -503,7 +509,9 @@ CompilationUnit? _parseApiFile(String path) {
 String? _resolveExport(String? uri, String fromFile, AppContext app) {
   if (uri == null || uri.startsWith('dart:')) return null;
   final String prefix = 'package:${app.packageName}/';
-  if (uri.startsWith(prefix)) return app.path('lib/${uri.substring(prefix.length)}');
+  if (uri.startsWith(prefix)) {
+    return app.path('lib/${uri.substring(prefix.length)}');
+  }
   if (uri.contains(':')) return null;
   return p.normalize(p.join(p.dirname(fromFile), uri));
 }
