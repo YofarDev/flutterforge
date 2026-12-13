@@ -5,6 +5,10 @@ import 'package:material_ui/material_ui.dart';
 class AppTheme {
   AppTheme._();
 
+  /// Bundled font (assets/fonts/Inter, declared in pubspec.yaml). Layout tests
+  /// measure text with the font the theme selects.
+  static const String _fontFamily = 'Inter';
+
   /// Light theme configuration.
   ///
   /// Use this for light mode theming.
@@ -12,6 +16,7 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
+      fontFamily: _fontFamily,
       colorScheme: ColorScheme.fromSeed(
         seedColor: Colors.blue,
         brightness: Brightness.light,
@@ -26,6 +31,7 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
+      fontFamily: _fontFamily,
       colorScheme: ColorScheme.fromSeed(
         seedColor: Colors.blue,
         brightness: Brightness.dark,
