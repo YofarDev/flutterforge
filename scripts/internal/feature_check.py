@@ -118,6 +118,7 @@ def evaluate(facts, root):
     name = facts["feature"]
     module = facts["module"]
     register = module["registerFunction"]
+    registers = module.get("registerFunctions") or ([register] if register else [])
     routes = module["routesFunction"]
     rows = []
     hints = []  # (row index, hint) for ✗ rows, in order
@@ -139,34 +140,35 @@ def evaluate(facts, root):
             "declare %sRoutes(GetIt) (and register%sFeature if the feature has data) in %s"
             % (camel(name), pascal(name), module["file"]))
     else:
-        names = ", ".join(n for n in (register, routes) if n)
+        names = ", ".join(registers + ([routes] if routes else []))
         if module["reexported"]:
             add(INFO, "Module: %s (re-exported from another file)" % names)
         else:
             add(OK, "Module: %s" % names)
 
-    screen_only = module_ok and register is None
+    screen_only = module_ok and not registers
 
     # DI
     if module_ok:
-        if register is None:
+        if not registers:
             add(NA, "DI: screen-only feature, nothing to register")
-        else:
-            calls = facts["registerCalls"]
+        for fn in registers:
+            # Calls recorded without a function name belong to the only one.
+            calls = [c for c in facts["registerCalls"] if c.get("function", fn) == fn]
             if not calls:
-                add(ERR, "DI: %s is never called under lib/" % register,
+                add(ERR, "DI: %s is never called under lib/" % fn,
                     "call %s(getIt); in setupServiceLocator (%s, at the // fgen:register-features "
-                    "marker) and import %s" % (register, LOCATOR, module["file"]))
+                    "marker) and import %s" % (fn, LOCATOR, module["file"]))
+                continue
+            good = [c for c in calls if c["fromSetup"]]
+            if good:
+                add(OK, "DI: %s called from %s" % (fn, good[0]["file"]))
             else:
-                good = [c for c in calls if c["fromSetup"]]
-                if good:
-                    add(OK, "DI: %s called from %s" % (register, good[0]["file"]))
-                else:
-                    where = ", ".join(
-                        "%s:%d%s" % (c["file"], c["line"], " in %s" % c["caller"] if c["caller"] else "")
-                        for c in calls
-                    )
-                    add(WARN, "DI: %s called from %s, not from setupServiceLocator" % (register, where))
+                where = ", ".join(
+                    "%s:%d%s" % (c["file"], c["line"], " in %s" % c["caller"] if c["caller"] else "")
+                    for c in calls
+                )
+                add(WARN, "DI: %s called from %s, not from setupServiceLocator" % (fn, where))
 
     # Router
     if module_ok:
@@ -179,15 +181,31 @@ def evaluate(facts, root):
                     "add ...%s(getIt), to the routes list in %s (at the // fgen:routes marker) "
                     "and import %s" % (routes, ROUTER, module["file"]))
             else:
-                spread = [u for u in uses if u["spread"]]
-                verb = "spread" if spread else "used"
-                paths = facts["routePaths"]
-                shown = "route %s" % ", ".join(paths) if paths else "no GoRoute path resolved"
-                add(OK, "Router: %s %s in %s; %s" % (routes, verb, (spread or uses)[0]["file"], shown))
+                # A route list is fed by a spread, a `routes:` argument, or a
+                # tear-off that is called later; any other use proves nothing.
+                placed = [u for u in uses
+                          if u["spread"] or u.get("inRoutesArgument") or u.get("tearOff")]
+                spread = [u for u in placed if u["spread"]]
+                if not placed:
+                    first = uses[0]
+                    add(WARN, "Router: %s is used but never spread into a route list (%s:%d)"
+                        % (routes, first["file"], first["line"]))
+                else:
+                    verb = "spread" if spread else "used"
+                    paths = facts["routePaths"]
+                    shown = "route %s" % ", ".join(paths) if paths else "no GoRoute path resolved"
+                    add(OK, "Router: %s %s in %s; %s" % (routes, verb, (spread or placed)[0]["file"], shown))
     missing_constants = []
+    unimported = []  # files that use Routes.x without importing the class
     for const in facts["routeConstants"]:
-        if not const["exists"] and const["name"] not in missing_constants:
+        if const.get("prefixResolved", True) is False:
+            if const["file"] not in unimported:
+                unimported.append(const["file"])
+        elif not const["exists"] and const["name"] not in missing_constants:
             missing_constants.append(const["name"])
+    for file in unimported:
+        add(ERR, "Router: Routes is not imported in %s" % file,
+            "import the Routes class (%s) in %s" % (ROUTE_CONSTANTS, file))
     for const_name in missing_constants:
         add(ERR, "Router: Routes.%s is used by the feature and does not exist (%s)" % (const_name, ROUTE_CONSTANTS),
             "add static const String %s = '/%s'; to %s (at the // fgen:route-constants marker)"
@@ -230,10 +248,18 @@ def evaluate(facts, root):
         if resolved_missing:
             add(WARN, "Localization: %s generated but missing from the template ARB"
                 % ", ".join(resolved_missing))
+        # gen-l10n resolves fr_CA through fr, then the template: a regional file
+        # only holds overrides, so a key is missing there only if its base
+        # language files (when any) lack it too.
+        fallbacks = l10n.get("fallbacks", {})
         by_locale = {}
         for key in keys:
             if key["inTemplate"]:
                 for locale in key["missingIn"]:
+                    chain = fallbacks.get(locale)
+                    if chain is not None and (not chain or any(
+                            base not in key["missingIn"] for base in chain)):
+                        continue
                     by_locale.setdefault(locale, []).append(key["name"])
         if by_locale:
             summary = ", ".join("%d missing in %s" % (len(v), k) for k, v in sorted(by_locale.items()))
