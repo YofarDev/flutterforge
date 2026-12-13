@@ -130,3 +130,40 @@ def show_at(root: Path, rev: str, path: str) -> str | None:
     """Content of `path` (relative to `root`) at `rev`, or None when absent."""
     res = git(root, "show", f"{rev}:./{path}")
     return res.stdout if res.returncode == 0 else None
+
+
+def _cli(argv: list[str]) -> int:
+    """`git_changes.py ranges ROOT [REF]`: prints `#BASE<TAB>label<TAB>sha`, then
+    `path<TAB>start<TAB>end` per changed range. Exit 2 with the reason on stderr."""
+    import sys
+
+    if len(argv) < 2 or argv[0] != "ranges":
+        print("usage: git_changes.py ranges ROOT [REF]", file=sys.stderr)
+        return 2
+    root = Path(argv[1])
+    ref = argv[2] if len(argv) > 2 and argv[2] else None
+    try:
+        if not in_git_repo(root):
+            raise GitError("not inside a git repository")
+        if not _commit_exists(root, "HEAD"):
+            raise GitError("the repository has no commits yet")
+        if ref:
+            sha, label = merge_base(root, ref), f"merge-base({ref})"
+        else:
+            sha, label = git(root, "rev-parse", "HEAD").stdout.strip(), "HEAD"
+        ranges = changed_line_ranges(root, sha)
+    except GitError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"#BASE\t{label}\t{sha[:7]}")
+    for path, spans in sorted(ranges.items()):
+        if path.endswith(".dart"):
+            for a, b in spans:
+                print(f"{path}\t{a}\t{b}")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    raise SystemExit(_cli(sys.argv[1:]))

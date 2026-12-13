@@ -2646,6 +2646,121 @@ class TestFl10nScan(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("uv") and shutil.which("git"), "needs uv and git")
+class TestFl10nPathsAndChanged(unittest.TestCase):
+    """fl10n.sh: positional paths and --changed[=REF]."""
+
+    SCRIPT = str(REPO_ROOT / "scripts" / "fl10n.sh")
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="forge-fl10n-chg-")
+        self.app = Path(self.tmp.name).resolve() / "app"
+        (self.app / "lib" / "a").mkdir(parents=True)
+        (self.app / "lib" / "b").mkdir(parents=True)
+        (self.app / "pubspec.yaml").write_text("name: fl_app\n")
+        (self.app / "lib" / "a" / "a.dart").write_text("const x = Text('Old Alpha String');\n")
+        (self.app / "lib" / "b" / "b.dart").write_text("const y = Text('Old Beta String');\n")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def git(self, *args: str) -> None:
+        r = run_command(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+            cwd=self.app,
+        )
+        self.assertEqual(r.returncode, 0, msg=fmt(r))
+
+    def init_repo(self) -> None:
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "init")
+
+    def fl10n(self, *args: str, bash: str = "bash"):
+        return run_command([bash, self.SCRIPT, *args], cwd=self.app)
+
+    def test_path_restricts_findings(self) -> None:
+        r = self.fl10n("lib/a")
+        self.assertEqual(r.returncode, 0, msg=fmt(r))
+        self.assertIn("Old Alpha String", r.stdout)
+        self.assertNotIn("Old Beta String", r.stdout)
+        r = self.fl10n("lib/b/b.dart")
+        self.assertIn("Old Beta String", r.stdout)
+        self.assertNotIn("Old Alpha String", r.stdout)
+
+    def test_changed_reports_new_string_not_old_one(self) -> None:
+        self.init_repo()
+        with (self.app / "lib" / "a" / "a.dart").open("a") as fh:
+            fh.write("const z = Text('Brand New String');\n")
+        r = self.fl10n("--changed")
+        self.assertEqual(r.returncode, 0, msg=fmt(r))
+        self.assertIn("Brand New String", r.stdout)
+        self.assertNotIn("Old Alpha String", r.stdout)
+        self.assertNotIn("Old Beta String", r.stdout)
+        self.assertIn("fl10n: 1 changed files since HEAD", r.stdout)
+        self.assertIn("1 findings", r.stdout)
+
+    def test_changed_scans_untracked_file_whole(self) -> None:
+        self.init_repo()
+        (self.app / "lib" / "c.dart").write_text(
+            "const p = Text('Untracked One');\nconst q = Text('Untracked Two');\n"
+        )
+        r = self.fl10n("--changed")
+        self.assertIn("Untracked One", r.stdout)
+        self.assertIn("Untracked Two", r.stdout)
+        self.assertNotIn("Old Alpha String", r.stdout)
+        self.assertIn("2 findings", r.stdout)
+
+    def test_changed_ref_uses_merge_base(self) -> None:
+        self.init_repo()
+        self.git("checkout", "-q", "-b", "feature")
+        (self.app / "lib" / "a" / "a.dart").write_text(
+            "const x = Text('Old Alpha String');\nconst n = Text('Feature New String');\n"
+        )
+        self.git("commit", "-q", "-am", "feature work")
+        self.git("checkout", "-q", "main")
+        (self.app / "lib" / "b" / "b.dart").write_text(
+            "const y = Text('Old Beta String');\nconst m = Text('Main Later String');\n"
+        )
+        self.git("commit", "-q", "-am", "main moves on")
+        self.git("checkout", "-q", "feature")
+        r = self.fl10n("--changed=main")
+        self.assertEqual(r.returncode, 0, msg=fmt(r))
+        self.assertIn("Feature New String", r.stdout)
+        self.assertNotIn("Main Later String", r.stdout)
+        self.assertNotIn("Old Alpha String", r.stdout)
+        self.assertIn("since merge-base(main)", r.stdout)
+
+    def test_changed_combines_with_path_and_test(self) -> None:
+        self.init_repo()
+        (self.app / "test").mkdir()
+        (self.app / "test" / "t.dart").write_text("const t = Text('Test Side String');\n")
+        (self.app / "lib" / "b" / "b.dart").write_text("const y = Text('Changed Beta String');\n")
+        r = self.fl10n("--changed", "--test", "lib/b")
+        self.assertIn("Changed Beta String", r.stdout)
+        self.assertNotIn("Test Side String", r.stdout)
+
+    def test_changed_outside_git_exits_2(self) -> None:
+        r = self.fl10n("--changed")
+        self.assertEqual(r.returncode, 2, msg=fmt(r))
+        self.assertIn("Next:", r.stdout)
+
+    def test_changed_unknown_ref_exits_2(self) -> None:
+        self.init_repo()
+        r = self.fl10n("--changed=nope")
+        self.assertEqual(r.returncode, 2, msg=fmt(r))
+        self.assertIn("Next:", r.stdout)
+
+    def test_new_flags_run_under_system_bash(self) -> None:
+        self.init_repo()
+        with (self.app / "lib" / "a" / "a.dart").open("a") as fh:
+            fh.write("const z = Text('Brand New String');\n")
+        r = self.fl10n("--changed", "lib/a", bash=SYSTEM_BASH)
+        self.assertEqual(r.returncode, 0, msg=fmt(r))
+        self.assertIn("Brand New String", r.stdout)
+        self.assertNotIn("Old Alpha String", r.stdout)
+
+
+@unittest.skipUnless(shutil.which("uv") and shutil.which("git"), "needs uv and git")
 class TestFtestChanged(unittest.TestCase):
     """ftest.sh --changed: the git diff is mapped by fdeps.py and the result
     reaches (fake) flutter as paths, or as a full run."""
