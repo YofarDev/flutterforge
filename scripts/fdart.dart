@@ -23,6 +23,7 @@ import 'dart:io';
 import 'package:analyzer/dart/analysis/analysis_context.dart';
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
+import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
@@ -36,6 +37,7 @@ Usage: dart run scripts/fdart.dart <command> [arguments]
 
 Commands:
   l10n-refs <key> --json   resolved references to a localization key
+  api <feature>            public contracts of a feature (what its barrel exports)
 ''';
 
 Future<void> main(List<String> args) async {
@@ -51,6 +53,8 @@ Future<int> _run(List<String> args) async {
     switch (args.first) {
       case 'l10n-refs':
         return await _l10nRefs(args.sublist(1));
+      case 'api':
+        return await _api(args.sublist(1));
       default:
         stderr.writeln('fdart: unknown command "${args.first}"');
         stderr.write(_usage);
@@ -362,4 +366,271 @@ class _RefVisitor extends RecursiveAstVisitor<void> {
         : unit.content.length;
     return unit.content.substring(start, end).trim();
   }
+}
+
+// ---- api ----------------------------------------------------------------------
+//
+// `api <feature>`: the public contracts of a feature, i.e. what its barrel
+// `lib/features/<f>/<f>.dart` exports (transitively, honouring show/hide).
+// Works on the unresolved AST (parseString): fast, no analysis context.
+
+/// A feature's barrel, followed through its exports. [chains] holds, per file,
+/// every combinator path it was reached by; a name is public if any path lets it
+/// through.
+class _ApiFile {
+  _ApiFile(this.path);
+
+  final String path;
+  final List<List<Combinator>> chains = <List<Combinator>>[];
+
+  bool allows(String name) => chains.any(
+    (List<Combinator> chain) => chain.every((Combinator c) {
+      if (c is ShowCombinator) return c.shownNames.any((SimpleIdentifier n) => n.name == name);
+      if (c is HideCombinator) return !c.hiddenNames.any((SimpleIdentifier n) => n.name == name);
+      return true;
+    }),
+  );
+}
+
+Future<int> _api(List<String> args) async {
+  final List<String> positional = args.where((String a) => !a.startsWith('--')).toList();
+  if (positional.length != 1) {
+    stderr.writeln('fdart: api takes exactly one feature name.');
+    return 64;
+  }
+  final String feature = positional.single;
+  final AppContext app = AppContext.discover();
+  final Directory featuresDir = Directory(app.path('lib/features'));
+  final List<String> known = featuresDir.existsSync()
+      ? (featuresDir.listSync().whereType<Directory>().map((Directory d) => p.basename(d.path)).toList()
+          ..sort())
+      : <String>[];
+  if (!known.contains(feature)) {
+    stderr.writeln("fdart: unknown feature '$feature'. Features: ${known.join(' ')}");
+    return 2;
+  }
+  final String barrel = app.path('lib/features/$feature/$feature.dart');
+  if (!File(barrel).existsSync()) {
+    stdout.writeln('no barrel: nothing in $feature is public outside the feature');
+    return 0;
+  }
+
+  final Map<String, _ApiFile> files = <String, _ApiFile>{};
+  final List<String> notes = <String>[];
+  void collect(String path, List<Combinator> chain, List<String> stack) {
+    if (stack.contains(path)) return; // a cycle of exports ends here
+    final _ApiFile entry = files.putIfAbsent(path, () => _ApiFile(path));
+    final String signature = chain.map((Combinator c) => c.toSource()).join(',');
+    if (entry.chains.any(
+      (List<Combinator> c) => c.map((Combinator x) => x.toSource()).join(',') == signature,
+    )) {
+      return;
+    }
+    entry.chains.add(chain);
+    final CompilationUnit? unit = _parseApiFile(path);
+    if (unit == null) return;
+    for (final Directive d in unit.directives) {
+      if (d is! ExportDirective) continue;
+      final String? target = _resolveExport(d.uri.stringValue, path, app);
+      if (target == null) continue;
+      if (!File(target).existsSync()) {
+        notes.add('// ${p.relative(path, from: app.root)}: export ${d.uri.stringValue} not found');
+        continue;
+      }
+      collect(target, <Combinator>[...chain, ...d.combinators], <String>[...stack, path]);
+    }
+  }
+
+  collect(barrel, <Combinator>[], <String>[]);
+
+  final List<String> blocks = <String>[];
+  int shown = 0;
+  final List<String> paths = files.keys.where((String f) => f != barrel).toList()..sort();
+  for (final String path in paths) {
+    final String rel = p.relative(path, from: app.root).replaceAll(r'\', '/');
+    if (_isApiGenerated(path) || path.endsWith('_module.dart')) continue;
+    final CompilationUnit? unit = _parseApiFile(path);
+    if (unit == null) {
+      shown++;
+      blocks.add('// $rel\n// could not be parsed: skipped');
+      continue;
+    }
+    final List<String> declarations = _apiDeclarations(unit, files[path]!);
+    if (declarations.isEmpty) continue;
+    shown++;
+    blocks.add('// $rel\n${declarations.join('\n\n')}');
+  }
+
+  stdout.writeln('$feature — public API ($shown files via $feature.dart)');
+  for (final String block in blocks) {
+    stdout.writeln('');
+    stdout.writeln(block);
+  }
+  for (final String note in notes.toSet()) {
+    stdout.writeln('');
+    stdout.writeln(note);
+  }
+  return 0;
+}
+
+bool _isApiGenerated(String path) =>
+    path.endsWith('.g.dart') || path.endsWith('.freezed.dart') || path.contains('/generated/');
+
+/// Parses [path]; null when it has syntax errors.
+CompilationUnit? _parseApiFile(String path) {
+  try {
+    final ParseStringResult result = parseString(
+      content: File(path).readAsStringSync(),
+      path: path,
+      throwIfDiagnostics: false,
+    );
+    if (result.errors.isEmpty) return result.unit;
+  } on Object {
+    // Falls through: reported as unparsable.
+  }
+  return null;
+}
+
+String? _resolveExport(String? uri, String fromFile, AppContext app) {
+  if (uri == null || uri.startsWith('dart:')) return null;
+  final String prefix = 'package:${app.packageName}/';
+  if (uri.startsWith(prefix)) return app.path('lib/${uri.substring(prefix.length)}');
+  if (uri.contains(':')) return null;
+  return p.normalize(p.join(p.dirname(fromFile), uri));
+}
+
+bool _isVisibleForTesting(List<Annotation> metadata) =>
+    metadata.any((Annotation a) => a.name.name == 'visibleForTesting');
+
+bool _isModuleFunction(String name) =>
+    RegExp(r'^register\w+Feature$').hasMatch(name) || RegExp(r'^\w+Routes$').hasMatch(name);
+
+String _joinApi(Iterable<String?> parts) =>
+    parts.where((String? s) => s != null && s.isNotEmpty).join(' ');
+
+List<String> _apiDeclarations(CompilationUnit unit, _ApiFile file) {
+  final List<String> out = <String>[];
+  for (final CompilationUnitMember member in unit.declarations) {
+    if (member is ClassDeclaration) {
+      final String name = member.namePart.typeName.lexeme;
+      if (name.startsWith('_') || !file.allows(name) || _isVisibleForTesting(member.metadata)) {
+        continue;
+      }
+      out.add(_apiClass(member));
+    } else if (member is EnumDeclaration) {
+      final String name = member.namePart.typeName.lexeme;
+      if (name.startsWith('_') || !file.allows(name) || _isVisibleForTesting(member.metadata)) {
+        continue;
+      }
+      final String values = member.body.constants
+          .map((EnumConstantDeclaration c) => c.name.lexeme)
+          .where((String v) => !v.startsWith('_'))
+          .join(', ');
+      out.add('enum $name { $values }');
+    } else if (member is FunctionDeclaration) {
+      final String name = member.name.lexeme;
+      if (name.startsWith('_') ||
+          !file.allows(name) ||
+          _isVisibleForTesting(member.metadata) ||
+          _isModuleFunction(name)) {
+        continue;
+      }
+      out.add(
+        '${_apiSignature(member.returnType, member.isGetter ? 'get' : (member.isSetter ? 'set' : null), name, member.functionExpression.typeParameters, member.functionExpression.parameters)};',
+      );
+    }
+  }
+  return out;
+}
+
+String _apiSignature(
+  TypeAnnotation? returnType,
+  String? kind,
+  String name,
+  TypeParameterList? typeParameters,
+  FormalParameterList? parameters,
+) {
+  final String head = _joinApi(<String?>[returnType?.toSource(), kind]);
+  final String params = parameters == null ? '' : parameters.toSource();
+  return '${head.isEmpty ? '' : '$head '}$name${typeParameters?.toSource() ?? ''}$params';
+}
+
+String _apiClass(ClassDeclaration node) {
+  final String className = node.namePart.typeName.lexeme;
+  final bool freezed = node.metadata.any(
+    (Annotation a) => a.name.name == 'freezed' || a.name.name == 'Freezed',
+  );
+  final String withClause = node.withClause == null
+      ? ''
+      : node.withClause!.mixinTypes
+            .where((NamedType t) => !t.name.lexeme.startsWith('_'))
+            .map((NamedType t) => t.toSource())
+            .join(', ');
+  final String header = _joinApi(<String?>[
+    node.abstractKeyword == null ? null : 'abstract',
+    node.baseKeyword == null ? null : 'base',
+    node.interfaceKeyword == null ? null : 'interface',
+    node.finalKeyword == null ? null : 'final',
+    node.sealedKeyword == null ? null : 'sealed',
+    node.mixinKeyword == null ? null : 'mixin',
+    'class',
+    '$className${node.namePart.typeParameters?.toSource() ?? ''}',
+    node.extendsClause?.toSource(),
+    withClause.isEmpty ? null : 'with $withClause',
+    node.implementsClause?.toSource(),
+  ]);
+
+  final List<String> lines = <String>[];
+  for (final ClassMember m in node.body.members) {
+    if (_isVisibleForTesting(m.metadata)) continue;
+    if (m is FieldDeclaration) {
+      final String keyword = _joinApi(<String?>[
+        m.fields.lateKeyword == null ? null : 'late',
+        m.fields.isFinal ? 'final' : (m.fields.isConst ? 'const' : null),
+      ]);
+      final String type = m.fields.type?.toSource() ?? (keyword.isEmpty ? 'var' : '');
+      for (final VariableDeclaration v in m.fields.variables) {
+        if (v.name.lexeme.startsWith('_')) continue;
+        lines.add('${_joinApi(<String?>[m.isStatic ? 'static' : null, keyword, type, v.name.lexeme])};');
+      }
+    } else if (m is ConstructorDeclaration) {
+      final String? ctorName = m.name?.lexeme;
+      if (ctorName != null && ctorName.startsWith('_')) continue;
+      if (freezed && m.factoryKeyword != null && m.redirectedConstructor != null) {
+        // Freezed: the unnamed redirecting factory declares the fields; named
+        // ones are union cases (not shown in the MVP).
+        if (ctorName == null) {
+          for (final FormalParameter param in m.parameters.parameters) {
+            final String? fieldName = param.name?.lexeme;
+            if (fieldName == null) continue;
+            final String type = param.type?.toSource() ?? 'dynamic';
+            lines.add('final $type $fieldName;');
+          }
+        }
+        continue;
+      }
+      lines.add(
+        '${_joinApi(<String?>[m.constKeyword == null ? null : 'const', m.factoryKeyword == null ? null : 'factory'])}'
+        '${m.constKeyword != null || m.factoryKeyword != null ? ' ' : ''}'
+        '$className${ctorName == null ? '' : '.$ctorName'}${m.parameters.toSource()};',
+      );
+    } else if (m is MethodDeclaration) {
+      final String name = m.name.lexeme;
+      if (name.startsWith('_')) continue;
+      if (name == 'toString' || name == '==' || name == 'hashCode') continue;
+      final String kind = m.isGetter ? 'get' : (m.isSetter ? 'set' : (m.isOperator ? 'operator' : ''));
+      final String head = _joinApi(<String?>[
+        m.isStatic ? 'static' : null,
+        m.returnType?.toSource(),
+        kind.isEmpty ? null : kind,
+      ]);
+      lines.add(
+        '${head.isEmpty ? '' : '$head '}$name${m.typeParameters?.toSource() ?? ''}'
+        '${m.parameters?.toSource() ?? ''};',
+      );
+    }
+  }
+  final String tag = freezed ? '  // freezed' : '';
+  if (lines.isEmpty) return '$header {}$tag';
+  return '$header {$tag\n${lines.map((String l) => '  $l').join('\n')}\n}';
 }
