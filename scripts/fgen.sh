@@ -331,6 +331,7 @@ for template in barrel.dart.tpl module.dart.tpl flow_test.dart.tpl domain_model.
 done
 [ -f "$SCRIPT_DIR/render_feature.py" ] || { err "Feature renderer missing."; exit 1; }
 [ -f "$SCRIPT_DIR/fwire.py" ] || { err "Feature wiring helper missing."; exit 1; }
+[ -f "$SCRIPT_DIR/fcodegen.sh" ] && [ -f "$SCRIPT_DIR/fout.sh" ] || { err "Code generation helper (fcodegen.sh / fout.sh) missing."; exit 1; }
 # Refuse a route-constant collision or a missing `// fgen:` marker before
 # anything is written, so a feature is never published half-wired.
 FWIRE_FLAGS=()
@@ -574,15 +575,14 @@ fi
 
 echo "Running build_runner..."
 if command -v dart &> /dev/null; then
-    # Full build, never --build-filter: build_runner deletes every previous
-    # output outside the filter (other features' .freezed/.g files). The
-    # app's build.yaml keeps the full build cheap instead.
-    if ! (cd "$APP_ROOT" && dart run build_runner build --delete-conflicting-outputs) > "$TOOL_LOG" 2>&1; then
-        tail -n 40 "$TOOL_LOG" >&2
+    # fcodegen.sh --models is always a full build (never --build-filter) and
+    # prints a bounded failure block with the log path.
+    if ! (cd "$APP_ROOT" && bash "$SCRIPT_DIR/fcodegen.sh" --models) > "$TOOL_LOG" 2>&1; then
+        cat "$TOOL_LOG" >&2
         err ""
         err "build_runner failed. The new feature '$FEATURE_SNAKE' was published but is INCOMPLETE."
         err "Published files: '$LIB_FEATURE_DIR' and '$TEST_FEATURE_DIR'."
-        err "Fix the errors above, then re-run: dart run build_runner build --delete-conflicting-outputs"
+        err "Fix the errors above, then re-run: ./scripts/fcodegen.sh --models"
         exit 1
     fi
 

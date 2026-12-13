@@ -45,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -1678,6 +1679,8 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "fcheck.sh",
         "fclean.sh",
         "fmap.sh",
+        "fcodegen.sh",
+        "fout.sh",
         "ftest.sh",
         "fqueue.sh",
         "fguard.sh",
@@ -2744,6 +2747,213 @@ class TestFtestChanged(unittest.TestCase):
         result = self._ftest("--changed=HEAD~1")
         self.assertEqual(result.returncode, 0, msg=fmt(result))
         self.assertIn("test/features/b/", self.calls.read_text())
+
+
+class TestFcodegen(unittest.TestCase):
+    """fcodegen.sh: step order, bounded failure output, skips, lock, logs."""
+
+    FAKE_TOOL = (
+        "#!/bin/bash\n"
+        "echo \"$(basename \"$0\") $*\" >> \"$CALLS\"\n"
+        "if [ -n \"${FAKE_FAIL:-}\" ] && echo \"$*\" | grep -q \"$FAKE_FAIL\"; then\n"
+        "  echo \"lib/a.dart:1:1: Error: boom in $PWD/lib/a.dart\"\n"
+        "  echo \"[SEVERE] model broke\"\n"
+        "  exit 1\n"
+        "fi\n"
+        "if [ -n \"${FAKE_SLEEP:-}\" ] && echo \"$*\" | grep -q build_runner; then sleep \"$FAKE_SLEEP\"; fi\n"
+        "echo \"tool output line\"\n"
+        "exit 0\n"
+    )
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="forge-fcodegen-")
+        self.root = Path(self.tmp.name).resolve()
+        self.app = self._make_app("app")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for tool in ("flutter", "dart"):
+            (bin_dir / tool).write_text(self.FAKE_TOOL)
+            (bin_dir / tool).chmod(0o755)
+        self.calls = self.root / "calls"
+        self.env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "CALLS": str(self.calls),
+        }
+        self.env.pop("NO_COLOR", None)
+        for key in ("FAKE_FAIL", "FAKE_SLEEP"):
+            self.env.pop(key, None)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _make_app(self, name: str, l10n: bool = True, runner: bool = True) -> Path:
+        app = self.root / name
+        (app / "scripts").mkdir(parents=True)
+        (app / "lib").mkdir()
+        text = "name: x\ndev_dependencies:\n" + ("  build_runner: ^2.0.0\n" if runner else "")
+        (app / "pubspec.yaml").write_text(text)
+        if l10n:
+            (app / "l10n.yaml").write_text("arb-dir: lib/l10n\n")
+        for script in ("fcodegen.sh", "fout.sh"):
+            shutil.copy(REPO_ROOT / "scripts" / script, app / "scripts" / script)
+        return app
+
+    def _run(self, *args: str, app: Path | None = None, **extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [SYSTEM_BASH, "scripts/fcodegen.sh", *args], cwd=app or self.app,
+            env={**self.env, **extra}, capture_output=True, text=True, timeout=120,
+        )
+
+    def _calls(self) -> list[str]:
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def test_default_runs_all_steps_in_order_with_one_ok_line(self) -> None:
+        result = self._run()
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertEqual(
+            self._calls(),
+            [
+                "flutter pub get",
+                "flutter gen-l10n",
+                "dart run build_runner build --delete-conflicting-outputs",
+            ],
+        )
+        lines = result.stdout.strip().splitlines()
+        self.assertEqual(len(lines), 1, msg=fmt(result))
+        self.assertRegex(lines[0], r"^FCODEGEN ok steps=deps,l10n,models duration=\d+\.\ds$")
+
+    def test_flag_combinations_keep_the_fixed_order(self) -> None:
+        cases = {
+            ("--models",): ["dart run build_runner"],
+            ("--l10n",): ["flutter gen-l10n"],
+            ("--deps",): ["flutter pub get"],
+            ("--models", "--deps"): ["flutter pub get", "dart run build_runner"],
+            ("--all",): ["flutter pub get", "flutter gen-l10n", "dart run build_runner"],
+        }
+        for flags, expected in cases.items():
+            with self.subTest(flags=flags):
+                if self.calls.exists():
+                    self.calls.unlink()
+                result = self._run(*flags)
+                self.assertEqual(result.returncode, 0, msg=fmt(result))
+                got = self._calls()
+                self.assertEqual(len(got), len(expected))
+                for line, prefix in zip(got, expected):
+                    self.assertTrue(line.startswith(prefix), msg=f"{line} vs {prefix}")
+
+    def test_failure_stops_later_steps_and_is_bounded(self) -> None:
+        result = self._run(FAKE_FAIL="gen-l10n")
+        self.assertEqual(result.returncode, 1, msg=fmt(result))
+        self.assertEqual(self._calls(), ["flutter pub get", "flutter gen-l10n"])
+        self.assertEqual(result.stdout, "")
+        err = result.stderr.splitlines()
+        self.assertEqual(err[0], "FCODEGEN failed step=l10n")
+        self.assertTrue(any(line.startswith("Next: ") for line in err))
+        log_line = next(line for line in err if line.startswith("Log: "))
+        self.assertTrue(Path(log_line[5:]).is_file(), msg=fmt(result))
+        self.assertLessEqual(len(err), 34)
+
+    def test_models_failure_extracts_errors_with_relative_paths(self) -> None:
+        result = self._run(FAKE_FAIL="build_runner")
+        self.assertEqual(result.returncode, 1, msg=fmt(result))
+        self.assertIn("FCODEGEN failed step=models", result.stderr)
+        self.assertIn("[SEVERE] model broke", result.stderr)
+        body = [l for l in result.stderr.splitlines() if not l.startswith("Log: ")]
+        self.assertNotIn(str(self.app) + "/", "\n".join(body))
+        self.assertIn("Next: fix the model, then ./scripts/fcodegen.sh --models", result.stderr)
+        self.assertNotIn("tool output line", result.stderr)
+
+    def test_skipped_steps_are_reported(self) -> None:
+        app = self._make_app("plain", l10n=False, runner=False)
+        result = self._run(app=app)
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertEqual(self._calls(), ["flutter pub get"])
+        self.assertIn("steps=deps skipped=l10n,models", result.stdout)
+
+    def test_verbose_streams_tool_output_and_still_logs(self) -> None:
+        result = self._run("--models", "--verbose")
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertIn("tool output line", result.stdout)
+        logs = list((self.app / ".dart_tool/flutterforge/logs").glob("fcodegen-*.log"))
+        self.assertEqual(len(logs), 1)
+        self.assertIn("tool output line", logs[0].read_text())
+        quiet = self._run("--models")
+        self.assertNotIn("tool output line", quiet.stdout)
+
+    def test_usage_and_outside_app_exit_2(self) -> None:
+        self.assertEqual(self._run("--bogus").returncode, 2)
+        outside = self.root / "nowhere"
+        outside.mkdir()
+        result = subprocess.run(
+            [SYSTEM_BASH, str(self.app / "scripts" / "fcodegen.sh")], cwd=outside,
+            env=self.env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 2, msg=fmt(result))
+        self.assertIn("Pubspec.yaml".lower(), result.stderr.lower())
+
+    def test_second_run_in_same_app_waits(self) -> None:
+        first = subprocess.Popen(
+            [SYSTEM_BASH, "scripts/fcodegen.sh", "--models"], cwd=self.app,
+            env={**self.env, "FAKE_SLEEP": "3"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            lock = self.app / ".dart_tool/flutterforge/locks/fcodegen"
+            for _ in range(100):
+                if lock.is_dir():
+                    break
+                time.sleep(0.1)
+            self.assertTrue(lock.is_dir())
+            second = self._run("--models")
+            self.assertEqual(second.returncode, 0, msg=fmt(second))
+            self.assertIn("fcodegen: waiting for another run in this app (pid ", second.stdout)
+        finally:
+            first.communicate(timeout=60)
+        self.assertEqual(first.returncode, 0)
+
+    def test_different_apps_do_not_wait(self) -> None:
+        other = self._make_app("other")
+        first = subprocess.Popen(
+            [SYSTEM_BASH, "scripts/fcodegen.sh", "--models"], cwd=self.app,
+            env={**self.env, "FAKE_SLEEP": "4"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            lock = self.app / ".dart_tool/flutterforge/locks/fcodegen"
+            for _ in range(100):
+                if lock.is_dir():
+                    break
+                time.sleep(0.1)
+            started = time.time()
+            second = self._run("--models", app=other)
+            self.assertEqual(second.returncode, 0, msg=fmt(second))
+            self.assertNotIn("waiting", second.stdout)
+            self.assertLess(time.time() - started, 3)
+        finally:
+            first.communicate(timeout=60)
+
+    def test_stale_lock_is_reclaimed(self) -> None:
+        lock = self.app / ".dart_tool/flutterforge/locks/fcodegen"
+        lock.mkdir(parents=True)
+        (lock / "owner").write_text("999999\n")
+        result = self._run("--deps")
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertNotIn("waiting", result.stdout)
+
+    def test_logs_are_pruned_to_the_ten_newest(self) -> None:
+        logs = self.app / ".dart_tool/flutterforge/logs"
+        logs.mkdir(parents=True)
+        for i in range(14):
+            old = logs / f"fcodegen-20200101-0000{i:02d}-1.log"
+            old.write_text("old\n")
+            os.utime(old, (1_000_000 + i, 1_000_000 + i))
+        other = logs / "ftest-20200101-000000-1.log"
+        other.write_text("other tool\n")
+        result = self._run("--deps")
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        mine = sorted(logs.glob("fcodegen-*.log"))
+        self.assertEqual(len(mine), 10)
+        self.assertTrue(other.exists())
+        self.assertFalse((logs / "fcodegen-20200101-000000-1.log").exists())
 
 
 class TestFmap(unittest.TestCase):

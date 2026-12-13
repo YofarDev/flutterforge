@@ -169,6 +169,8 @@ const List<String> shippedScripts = <String>[
   'scripts/fcheck.sh',
   'scripts/fclean.sh',
   'scripts/fmap.sh',
+  'scripts/fcodegen.sh',
+  'scripts/fout.sh',
   'scripts/sync_skills.sh',
 ];
 

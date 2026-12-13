@@ -211,7 +211,7 @@ explain_missing_parts() {
     done
   done < <(grep -rlE "^part .*\.(freezed|g)\.dart" lib --include='*.dart' 2>/dev/null)
   [ "$missing" = true ] || return 0
-  fail "Run 'dart run build_runner build --delete-conflicting-outputs'. Still missing? build.yaml generates only for its"
+  fail "Run ./scripts/fcodegen.sh (= dart run build_runner build --delete-conflicting-outputs). Still missing? build.yaml generates only for its"
   fail "generate_for folders (default: @freezed in models/ or bloc/, JSON in models/): move the class there."
 }
 

@@ -93,6 +93,32 @@ Remote workflow execution must be confirmed in each application's repository.
   feature and the wired files are analyzed; analyzer errors make it exit
   non-zero instead of reporting success.
 
+## Script output
+
+Every tool this repository creates or changes follows one convention; existing
+scripts adopt it when they are next changed. `scripts/fout.sh` (sourced, Bash
+3.2) provides `fout_init`, `fout_step`, `fout_fail`, `fout_ok` and the
+extractors `fout_extract_tail N` / `fout_extract_grep REGEX [N]`;
+`scripts/fcodegen.sh` is the reference user.
+
+| Situation | Output |
+| --- | --- |
+| Success | One line on stdout: `FCODEGEN ok steps=deps,l10n,models duration=3.2s`. Step lines before it only when they carry information. |
+| Failure | On stderr: `FCODEGEN failed step=models`, then at most 30 relevant lines (errors only, project-relative paths), then `Next: <one command or edit>`, then `Log: <path>`. |
+| Levels | Checks print `✓` ok, `✗` error (fails), `!` warning (does not fail), `–` not applicable, `i` cannot decide (does not fail, says why). |
+| `--verbose` | Streams the tools' output live. The log is still written. |
+| `--json` | Only where another tool or a subagent brief consumes the output (`farb diff`, `fdeps.py`, `fdart.dart`). |
+| `--check` / `--apply` | `--check` is read-only verification. `--apply` is required for sensitive rewrites (`fimp`, `fclean`, `fstr --rename`). |
+| Exit codes | New tools: 0 ok, 1 failure, 2 usage. Existing tools keep their codes, because tests, `fguard` and the hooks rely on them (`fgen` keeps 64 for usage). |
+| Colour | Only on a TTY, and never with `NO_COLOR`. |
+
+Logs, one per run:
+
+- the path is `.dart_tool/flutterforge/logs/<tool>-<YYYYmmdd-HHMMSS>-<pid>.log`,
+  so two agents in the same app never overwrite each other's diagnostics;
+- each run deletes the same tool's logs beyond the 10 newest;
+- the `Log:` line always gives the exact path of the run's own log.
+
 ## Testing the template
 
 `./scripts/verify_template.sh` (fast, fake tools) and `--full` (real-Flutter
