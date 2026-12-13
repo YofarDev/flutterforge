@@ -53,6 +53,12 @@ language (language-picker endonyms, contact emails, codes). Change only `@key` m
 - **Update mode** (new strings only): the batch is the keys reported by
   `./scripts/farb.sh check --lang <l>` as `missing-key`. The existing translations of the same feature are the few-shot
   examples.
+- **Source text edited** (keys that already exist): `missing-key` does not see them. Run
+  `./scripts/farb.sh diff --lang <l> --json` (advisory, against the merge-base with `main`; `--base REF` to change it):
+  it lists the potentially outdated keys with their `@metadata`, the missing ones and those kept after a deletion.
+  The batch is the outdated and missing keys; then `./scripts/farb.sh check --lang <l>` stays the blocking gate.
+  Exit is 0 whatever it finds. To edit source text yourself: `./scripts/fstr.sh --update key "French" "English"`
+  (position and `@key` metadata kept); to rename a key: `./scripts/fstr.sh --rename old new` (preview), then `--apply`.
 
 ## 3. Translator brief (Haiku, effort low) — fill the `{{…}}` and paste
 

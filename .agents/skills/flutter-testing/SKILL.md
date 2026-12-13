@@ -116,11 +116,32 @@ tested once in `test/core/l10n/failure_localization_test.dart`.
   surface with `tester.binding.setSurfaceSize` and reset it in teardown.
   `ftest` runs golden files in their own isolate.
 
+## Layout tests
+
+Write one when a screen has real content that can overflow: long text or lists in
+a row, a form, anything shown in several languages or at large text scale. Not
+for a static page of one short line, and not as a substitute for a screen test
+of behavior. `testLayout('Screen', () => widget)` from
+`test/support/layout_matrix.dart` pumps it at 320x568, 390x844 (two languages),
+a long-text language, text scale 1.5 and right-to-left, and fails on overflows
+and layout assertions. Start the file with `// ftest:isolate`; give the screen
+a fixed fake cubit (see `test/features/home/home_layout_test.dart`). Run with
+`./scripts/flayout.sh [files]`: it names the screen, size, language and scale
+that fail. A theme font that is not bundled fails the first test: bundle it, or
+pass `fontCheck: false` knowing widths are approximate.
+
+The `rtl*` profile is a fake RTL (the template language forced to
+`TextDirection.rtl`) when the app supports no RTL language. It catches
+overflows and widgets that need a `Directionality`; it does not catch
+`EdgeInsets.only(left:)` or `Alignment.centerLeft`: use `EdgeInsetsDirectional`
+and `AlignmentDirectional`. It is not an RTL review.
+
 ## Running
 
 - Iterating: `./scripts/ftest.sh --changed` (the tests the git diff can
   affect: the feature's and its consumers'; the full suite when unsure, with
-  the reason printed) or `./scripts/ftest.sh <paths>`. `./scripts/fmap.sh
+  the reason printed; `--changed=REF` compares with `git merge-base REF HEAD`)
+  or `./scripts/ftest.sh <paths>`. `./scripts/fmap.sh
   <feature>` prints a feature's tests and a ready test command.
 - Slow suite: `./scripts/ftest.sh --slowest[=N]` first; per-file compile
   usually dominates, so fewer files beat faster tests.
