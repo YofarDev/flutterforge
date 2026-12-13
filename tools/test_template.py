@@ -891,6 +891,8 @@ class TestShellContract(unittest.TestCase):
                         )
 
     def test_fdead_runs_under_system_bash(self) -> None:
+        if shutil.which("uv") is None:
+            self.skipTest("uv is not on PATH")
         with tempfile.TemporaryDirectory(prefix="forge_shell_") as raw:
             app = Path(raw).resolve() / "app"
             (app / "lib" / "core").mkdir(parents=True)
@@ -1030,8 +1032,82 @@ class TestFdeadAdvisory(unittest.TestCase):
             app = self._make_app(Path(raw).resolve())
             result = self._run_fdead(app)
             self.assertEqual(result.returncode, 0, msg=fmt(result))
-            for caveat in ("conditional", "entry", "collisions"):
+            for caveat in ("conditional", "entry"):
                 self.assertIn(caveat, result.stdout.lower(), msg=caveat)
+            self.assertNotIn("collisions", result.stdout.lower())
+
+    def _write(self, app: Path, files: dict) -> None:
+        for rel, text in files.items():
+            (app / rel).parent.mkdir(parents=True, exist_ok=True)
+            (app / rel).write_text(text)
+
+    def test_same_basename_in_two_features_one_orphan_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fdead_") as raw:
+            app = Path(raw).resolve() / "app"
+            self._write(app, {
+                "pubspec.yaml": "name: app\n",
+                "lib/main.dart": "import 'features/a/data/repository_impl.dart';\nvoid main() {}\n",
+                "lib/features/a/data/repository_impl.dart": "class A {}\n",
+                "lib/features/b/data/repository_impl.dart": "class B {}\n",
+            })
+            result = self._run_fdead(app)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("lib/features/b/data/repository_impl.dart", result.stdout)
+            self.assertNotIn("lib/features/a/data/repository_impl.dart", result.stdout)
+
+    def test_package_self_imports_resolve(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fdead_") as raw:
+            app = Path(raw).resolve() / "app"
+            self._write(app, {
+                "pubspec.yaml": "name: my_app\n",
+                "lib/main.dart": "import 'package:my_app/util/used.dart';\nimport 'package:other/x.dart';\nvoid main() {}\n",
+                "lib/util/used.dart": "export 'package:my_app/util/exported.dart';\n",
+                "lib/util/exported.dart": "part 'exported_part.dart';\n",
+                "lib/util/exported_part.dart": "part of 'exported.dart';\n",
+                "lib/util/lonely.dart": "void l() {}\n",
+            })
+            result = self._run_fdead(app)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("lib/util/lonely.dart", result.stdout)
+            for name in ("used.dart", "exported.dart", "exported_part.dart"):
+                self.assertNotIn(name, result.stdout)
+
+    def test_conditional_import_branches_stay_reachable(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fdead_") as raw:
+            app = self._make_app(Path(raw).resolve())
+            result = self._run_fdead(app)
+            self.assertIn("orphan.dart", result.stdout)
+            for name in ("impl_stub.dart", "impl_io.dart"):
+                self.assertNotIn(name, result.stdout)
+
+    def test_test_only_file_through_intermediate_lib_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fdead_") as raw:
+            app = Path(raw).resolve() / "app"
+            self._write(app, {
+                "pubspec.yaml": "name: app\n",
+                "lib/main.dart": "void main() {}\n",
+                "lib/x.dart": "import 'y.dart';\n",
+                "lib/y.dart": "void y() {}\n",
+                "test/a_test.dart": "import 'package:app/x.dart';\nvoid main() {}\n",
+            })
+            result = self._run_fdead(app)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("test/a_test.dart → lib/x.dart", result.stdout)
+            self.assertIn("test/a_test.dart → lib/x.dart → lib/y.dart", result.stdout)
+            self.assertNotIn("No test-only", result.stdout)
+
+    def test_dead_cluster_is_grouped(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fdead_") as raw:
+            app = Path(raw).resolve() / "app"
+            self._write(app, {
+                "pubspec.yaml": "name: app\n",
+                "lib/main.dart": "void main() {}\n",
+                "lib/a.dart": "import 'b.dart';\n",
+                "lib/b.dart": "import 'a.dart';\n",
+            })
+            result = self._run_fdead(app)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertRegex(result.stdout, r"cluster[^\n]*lib/a\.dart lib/b\.dart")
 
 
 class TestFstrInsertion(unittest.TestCase):

@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from internal.git_changes import GitError, changed_files, git  # noqa: E402,F401
 
 IMPORT_RE = re.compile(r"""^\s*(?:import|export)\s+['"]([^'"]+)['"]""", re.M)
+DIRECTIVE_RE = re.compile(r"""^[ \t]*(?:import|export|part)(?!\s+of\b)\s+([^;]*);""", re.M)
+QUOTED_RE = re.compile(r"""(['"])([^'"\n]+)\1""")
 ROUTE_PATH_RE = re.compile(r"""path:\s*(Routes\.\w+|'[^']*'|"[^"]*")""")
 STATE_RE = re.compile(r"\bclass\s+(\w+)\s+extends\s+(?:Cubit|Bloc)<")
 REPO_RE = re.compile(r"\babstract\s+(?:interface\s+)?class\s+(I\w+Repository)\b")
@@ -77,9 +79,19 @@ def resolve_import(root: Path, pkg: str, file: Path, uri: str) -> str | None:
     return PurePosixPath(rel.replace(os.sep, "/")).as_posix()
 
 
+def directive_uris(text: str) -> list[str]:
+    """URIs of every import/export/part directive, including each branch of a
+    conditional one (`import 'a.dart' if (dart.library.io) 'b.dart';`).
+    `part of` directives are ignored: they point back at the parent."""
+    uris: list[str] = []
+    for m in DIRECTIVE_RE.finditer(text):
+        uris.extend(u for _, u in QUOTED_RE.findall(m.group(1)))
+    return uris
+
+
 def imported_features(root: Path, pkg: str, file: Path) -> set[str]:
     found: set[str] = set()
-    for uri in IMPORT_RE.findall(read(file)):
+    for uri in directive_uris(read(file)):
         target = resolve_import(root, pkg, file, uri)
         if target and target.startswith("lib/features/"):
             parts = target.split("/")
@@ -387,6 +399,129 @@ def cmd_tests_for(args: argparse.Namespace) -> int:
     return 0
 
 
+GRAPH_DIRS = ("lib", "test", "integration_test", "bin", "tool")
+
+
+def file_graph(root: Path) -> dict[str, list[str]]:
+    """File-level graph: project-relative path -> sorted project files it
+    imports, exports or includes as `part` (all branches of conditional
+    imports; other packages and missing files are dropped)."""
+    pkg = App(root).pkg
+    files = [p for d in GRAPH_DIRS for p in dart_files(root / d)]
+    known = {p.relative_to(root).as_posix() for p in files}
+    graph: dict[str, list[str]] = {}
+    for p in files:
+        targets = set()
+        for uri in directive_uris(read(p)):
+            t = resolve_import(root, pkg, p, uri)
+            if t and t in known:
+                targets.add(t)
+        graph[p.relative_to(root).as_posix()] = sorted(targets)
+    return graph
+
+
+def cmd_imports(args: argparse.Namespace) -> int:
+    root = find_root(Path.cwd())
+    if root is None:
+        print("Could not find pubspec.yaml.", file=sys.stderr)
+        return 1
+    print(json.dumps(file_graph(root), indent=1, sort_keys=True))
+    return 0
+
+
+def is_prod_root(f: str) -> bool:
+    name = f.rsplit("/", 1)[-1]
+    return (f.startswith("lib/") and "/" not in f[4:] and re.fullmatch(r"main(_\w+)?\.dart", name) is not None) \
+        or f.startswith(("bin/", "tool/"))
+
+
+def is_test_root(f: str) -> bool:
+    return f.startswith("integration_test/") or \
+        (f.startswith("test/") and (f.endswith("_test.dart") or f == "test/flutter_test_config.dart"))
+
+
+def is_generated(f: str) -> bool:
+    return re.search(r"\.(g|freezed|gen)\.dart$", f) is not None
+
+
+def is_excluded_barrel(f: str) -> bool:
+    parts = f.split("/")
+    name = parts[-1]
+    if len(parts) == 4 and parts[:2] == ["lib", "features"] and name == parts[2] + ".dart":
+        return True
+    return name == "index.dart" or name.endswith("_exports.dart")
+
+
+def bfs(graph: dict[str, list[str]], roots: list[str]) -> dict[str, str | None]:
+    """Reached file -> predecessor on a shortest path from the nearest root."""
+    prev: dict[str, str | None] = {r: None for r in roots}
+    queue = list(roots)
+    for cur in queue:
+        for nxt in graph.get(cur, []):
+            if nxt not in prev:
+                prev[nxt] = cur
+                queue.append(nxt)
+    return prev
+
+
+def dead_report(graph: dict[str, list[str]], include_test: bool) -> dict:
+    prod = bfs(graph, sorted(f for f in graph if is_prod_root(f)))
+    tests = bfs(graph, sorted(f for f in graph if is_test_root(f)))
+
+    def skipped(f: str) -> bool:
+        return is_prod_root(f) or is_test_root(f) or is_generated(f) or is_excluded_barrel(f)
+
+    scope = [f for f in sorted(graph) if f.startswith("lib/") or (include_test and f.startswith("test/"))]
+    dead = [f for f in scope if not skipped(f) and f not in prod and f not in tests]
+    # Clusters: connected components of the dead files (either direction).
+    dead_set = set(dead)
+    adj: dict[str, set[str]] = {f: set() for f in dead}
+    for f in dead:
+        for t in graph[f]:
+            if t in dead_set:
+                adj[f].add(t)
+                adj[t].add(f)
+    seen: set[str] = set()
+    clusters: list[list[str]] = []
+    for f in dead:
+        if f in seen:
+            continue
+        comp, stack = [], [f]
+        seen.add(f)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for n in adj[cur] - seen:
+                seen.add(n)
+                stack.append(n)
+        clusters.append(sorted(comp))
+    test_only = []
+    for f in sorted(tests):
+        if f.startswith("lib/") and f not in prod and not skipped(f):
+            chain, cur = [], f
+            while cur is not None:
+                chain.append(cur)
+                cur = tests[cur]
+            test_only.append({"file": f, "path": chain[::-1]})
+    checked = len([f for f in scope if not skipped(f)])
+    return {"clusters": clusters, "test_only": test_only, "checked": checked,
+            "skipped": len(scope) - checked}
+
+
+def cmd_dead(args: argparse.Namespace) -> int:
+    root = find_root(Path.cwd())
+    if root is None:
+        print("Could not find pubspec.yaml.", file=sys.stderr)
+        return 1
+    rep = dead_report(file_graph(root), args.test)
+    for comp in rep["clusters"]:
+        print(("CLUSTER " if len(comp) > 1 else "DEAD ") + " ".join(comp))
+    for item in rep["test_only"]:
+        print("TESTONLY " + " → ".join(item["path"]))
+    print(f"STATS {rep['checked']} {rep['skipped']}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="fdeps.py", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -398,6 +533,11 @@ def main(argv: list[str]) -> int:
     t.add_argument("--ref")
     t.add_argument("paths", nargs="*")
     t.set_defaults(func=cmd_tests_for)
+    i = sub.add_parser("imports", help="file-level import/export/part graph (JSON)")
+    i.set_defaults(func=cmd_imports)
+    d = sub.add_parser("dead", help="files reachable from neither production nor tests (used by fdead)")
+    d.add_argument("--test", action="store_true", help="also check test/ helper files")
+    d.set_defaults(func=cmd_dead)
     args = parser.parse_args(argv)
     return args.func(args)
 
