@@ -10,8 +10,8 @@ Included in generated apps; scans are advisory and replace neither verification 
 
 | Command | When to use it | Effects |
 | --- | --- | --- |
-| `./scripts/fmap.sh` | Start of a session, before exploring files. | Read-only: one line per feature. |
-| `./scripts/ftest.sh [paths] [--slowest[=N]]` | Running tests, with paths while iterating; never a bare `flutter test`. | Waits in a machine-wide queue. Full runs share isolates: tests must not leak global state. |
+| `./scripts/fmap.sh [feature]` | Start of a session, before exploring files; with a feature: its routes, consumers, tests and a test command. | Read-only: one line per feature (one block with a feature; needs `uv`). |
+| `./scripts/ftest.sh [paths] [--changed[=REF]] [--slowest[=N]]` | Running tests, with paths or `--changed` (tests affected by the git diff, full suite when in doubt) while iterating; never a bare `flutter test`. | Waits in a machine-wide queue. Full runs share isolates: tests must not leak global state. |
 | `./scripts/fverify.sh --fix` | Before finishing any app change. | Applies `dart fix` + `dart format`, then checks format, ARB, analysis and tests. Without `--fix`: no rewrites. A pre-commit hook refuses app code that has not passed it. |
 | `./scripts/fgen.sh feature_name [--with-service] [--with-dto] \| [--screen-only]` | Add a new feature; `--screen-only` for a standalone page with no data (help, legal, about). | Writes the scaffold, tests and translations, and wires DI and router (router only with `--screen-only`: module routes, screen, flow test). |
 | `./scripts/fstr.sh key "French" "English" [key "French" "English"]...` | Add localization keys (several triples per call). | Updates both ARB files, regenerates localization. |

@@ -84,6 +84,10 @@ while [ "$remaining" -gt 0 ]; do
     esac
   fi
   case "$arg" in
+    --changed|--changed=*)
+      echo "fverify always runs the full gate; use ./scripts/ftest.sh --changed while iterating." >&2
+      exit 2
+      ;;
     --fix) FIX=true ;;
     -r|--reporter|--reporter=*) HAS_REPORTER=true; set -- "$@" "$arg" ;;
     *) set -- "$@" "$arg" ;;

@@ -8,18 +8,41 @@
 # it reads `// fgen:`-style wiring and import lines, not the analyzer, so
 # treat it as orientation, not proof (architecture_test.dart is the gate).
 #
-# Usage: ./scripts/fmap.sh
+# Usage: ./scripts/fmap.sh            # overview, one line per feature
+#        ./scripts/fmap.sh <feature>  # one feature: routes, consumers, tests
+#                                     # and a ready-to-run test command
+#                                     # (via fdeps.py, needs `uv`)
 # =============================================================================
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT=""
 dir="$PWD"
 while [[ "$dir" != "/" ]]; do
   [[ -f "$dir/pubspec.yaml" ]] && PROJECT_ROOT="$dir" && break
   dir="$(dirname "$dir")"
 done
-[[ -z "$PROJECT_ROOT" ]] && echo "Could not find pubspec.yaml." && exit 1
+if [[ -z "$PROJECT_ROOT" ]]; then
+  if [[ -f create_project.dart ]]; then
+    echo "FlutterForge template repository: no app here. Gate: ./scripts/verify_template.sh. Layout: template-README.md."
+    exit 0
+  fi
+  echo "Could not find pubspec.yaml."
+  exit 1
+fi
 cd "$PROJECT_ROOT"
+
+if [[ $# -gt 1 ]]; then
+  echo "Usage: ./scripts/fmap.sh [feature]" >&2
+  exit 2
+fi
+if [[ $# -eq 1 ]]; then
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "fmap <feature> needs uv (fdeps.py)." >&2
+    exit 1
+  fi
+  exec uv run --no-project "$SCRIPT_DIR/fdeps.py" graph --feature "$1"
+fi
 
 PACKAGE="$(grep -E '^name:' pubspec.yaml | head -n 1 | sed -E 's/^name:[[:space:]]*//')"
 LOCATOR="lib/core/di/service_locator.dart"

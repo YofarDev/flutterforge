@@ -1644,6 +1644,7 @@ class TestShippedToolingAllowlist(unittest.TestCase):
         "fimp.py",
         "farb.py",
         "fclean.py",
+        "fdeps.py",
         "render_feature.py",
         "fwire.py",
         "feature_templates",
@@ -1833,6 +1834,13 @@ class TestFverifyGate(unittest.TestCase):
             ],
         )
         self.assertNotIn("\x1b[", result.stdout + result.stderr)
+
+    def test_changed_is_refused(self) -> None:
+        for arg in ("--changed", "--changed=main"):
+            result, calls = self._run([arg])
+            self.assertEqual(result.returncode, 2, msg=fmt(result))
+            self.assertIn("fverify always runs the full gate", result.stderr)
+            self.assertEqual(calls, [])
 
     def test_ci_without_uv_fails_the_arb_gate(self) -> None:
         # Locally a missing uv only skips the ARB gate with a notice; on CI
@@ -2575,6 +2583,111 @@ class TestFl10nScan(unittest.TestCase):
             self.assertFalse((outer / "uv.lock").exists())
 
 
+@unittest.skipUnless(shutil.which("uv") and shutil.which("git"), "needs uv and git")
+class TestFtestChanged(unittest.TestCase):
+    """ftest.sh --changed: the git diff is mapped by fdeps.py and the result
+    reaches (fake) flutter as paths, or as a full run."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="forge-ftest-changed-")
+        root = Path(self.tmp.name).resolve()
+        self.app = root / "app"
+        files = {
+            "pubspec.yaml": "name: chg_app\n",
+            "lib/core/router/app_router.dart": "// r\n",
+            "lib/features/a/a.dart": "library;\n",
+            "lib/features/a/screen.dart": "// s\n",
+            "lib/features/b/b.dart": "library;\n",
+            "lib/features/b/uses_a.dart": "import 'package:chg_app/features/a/a.dart';\n",
+            "test/features/a/a_test.dart": "void main() {}\n",
+            "test/features/b/b_test.dart": "void main() {}\n",
+            "test/architecture_test.dart": "void main() {}\n",
+            "README.md": "# x\n",
+        }
+        for rel, text in files.items():
+            path = self.app / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        (self.app / "scripts").mkdir()
+        for name in ("ftest.sh", "fqueue.sh", "fdeps.py"):
+            shutil.copy(REPO_ROOT / "scripts" / name, self.app / "scripts" / name)
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "base"]):
+            subprocess.run(
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                cwd=self.app, check=True, capture_output=True,
+            )
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        self.calls = root / "calls"
+        flutter = bin_dir / "flutter"
+        flutter.write_text('#!/bin/bash\necho "$*" >> "$CALLS"\n')
+        flutter.chmod(0o755)
+        self.env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FORGE_QUEUE_DIR": str(root / "queue"),
+            "CALLS": str(self.calls),
+        }
+        for key in ("FQUEUE_HELD", "CI", "FORGE_ARCH_ALWAYS", "FORGE_TEST_AGGREGATE", "FORGE_TEST_CONCURRENCY"):
+            self.env.pop(key, None)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _ftest(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [SYSTEM_BASH, "scripts/ftest.sh", *args], cwd=self.app,
+            env=self.env, capture_output=True, text=True, timeout=120,
+        )
+
+    def _touch(self, rel: str) -> None:
+        with (self.app / rel).open("a") as handle:
+            handle.write("// edit\n")
+
+    def test_feature_change_runs_its_tests_and_consumers_in_the_light_lane(self) -> None:
+        self._touch("lib/features/a/screen.dart")
+        result = self._ftest("--changed")
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertIn("[ftest] --changed: a (+ consumers b) → 3 paths", result.stdout)
+        self.assertEqual(
+            self.calls.read_text().split(),
+            ["test", "--concurrency=2", "--reporter", "failures-only",
+             "test/features/a/", "test/features/b/", "test/architecture_test.dart"],
+        )
+
+    def test_core_change_runs_the_full_suite_and_names_the_file(self) -> None:
+        self._touch("lib/core/router/app_router.dart")
+        result = self._ftest("--changed")
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertIn("[ftest] --changed: lib/core/router/app_router.dart → full suite", result.stdout)
+        call = self.calls.read_text().split()
+        self.assertEqual(call[:2], ["test", "--concurrency=4"])
+        self.assertIn("test/architecture_test.dart", call)
+
+    def test_docs_only_change_runs_nothing(self) -> None:
+        self._touch("README.md")
+        result = self._ftest("--changed")
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertIn("nothing to test", result.stdout)
+        self.assertFalse(self.calls.exists())
+
+    def test_invalid_explicit_ref_is_a_usage_error(self) -> None:
+        result = self._ftest("--changed=no-such-ref")
+        self.assertEqual(result.returncode, 2, msg=fmt(result))
+        self.assertFalse(self.calls.exists())
+
+    def test_explicit_ref_scopes_to_a_branch(self) -> None:
+        self._touch("lib/features/b/uses_a.dart")
+        for args in (["add", "-A"], ["commit", "-qm", "b"]):
+            subprocess.run(
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                cwd=self.app, check=True, capture_output=True,
+            )
+        result = self._ftest("--changed=HEAD~1")
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        self.assertIn("test/features/b/", self.calls.read_text())
+
+
 class TestFmap(unittest.TestCase):
     """fmap.sh: read-only, one line per feature with its wiring."""
 
@@ -2606,6 +2719,33 @@ class TestFmap(unittest.TestCase):
             cart = next(line for line in result.stdout.splitlines() if line.strip().startswith("cart "))
             self.assertIn("no module", cart)
             self.assertEqual(tree_snapshot(app), before)
+
+    def test_template_root_prints_a_notice(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fmap_root_") as raw:
+            root = Path(raw).resolve()
+            (root / "create_project.dart").write_text("void main() {}\n")
+            result = run_command([SYSTEM_BASH, str(REPO_ROOT / "scripts" / "fmap.sh")], cwd=root)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertIn("FlutterForge template repository: no app here.", result.stdout)
+            self.assertIn("./scripts/verify_template.sh", result.stdout)
+
+    @unittest.skipUnless(shutil.which("uv"), "needs uv")
+    def test_feature_argument_prints_one_block_and_unknown_exits_2(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fmap_feat_") as raw:
+            app = make_fake_app(Path(raw).resolve())
+            (app / "lib/features/shop").mkdir(parents=True)
+            (app / "lib/features/shop/shop.dart").write_text("library;\n")
+            (app / "scripts").mkdir()
+            shutil.copy(REPO_ROOT / "scripts" / "fdeps.py", app / "scripts" / "fdeps.py")
+            fmap = str(REPO_ROOT / "scripts" / "fmap.sh")
+            shutil.copy(fmap, app / "scripts" / "fmap.sh")
+            script = str(app / "scripts" / "fmap.sh")
+            ok = run_command([SYSTEM_BASH, script, "shop"], cwd=app)
+            self.assertEqual(ok.returncode, 0, msg=fmt(ok))
+            self.assertTrue(ok.stdout.startswith("shop — "), msg=ok.stdout)
+            bad = run_command([SYSTEM_BASH, script, "nope"], cwd=app)
+            self.assertEqual(bad.returncode, 2, msg=fmt(bad))
+            self.assertIn("shop", bad.stdout)
 
 
 class TestFwire(unittest.TestCase):

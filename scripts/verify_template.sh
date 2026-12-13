@@ -138,6 +138,16 @@ else
   exit 1
 fi
 
+# -- 3g. Feature graph / test selection unit tests (scripts/fdeps.py; temp apps) -
+step "Feature graph unit tests (tools/test_fdeps.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \
+       pytest -q -p no:cacheprovider tools/test_fdeps.py ); then
+  ok "fdeps tests passed"
+else
+  fail "fdeps tests failed."
+  exit 1
+fi
+
 # -- 3e. Disk cleanup tool unit tests (scripts/fclean.py; temp git repos) ------
 step "Disk cleanup tool unit tests (tools/test_fclean.py)..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \

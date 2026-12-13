@@ -118,7 +118,11 @@ tested once in `test/core/l10n/failure_localization_test.dart`.
 
 ## Running
 
-- Iterating: `./scripts/ftest.sh <paths>`.
+- Iterating: `./scripts/ftest.sh --changed` (the tests the git diff can
+  affect: the feature's and its consumers'; the full suite when unsure, with
+  the reason printed) or `./scripts/ftest.sh <paths>`. `./scripts/fmap.sh
+  <feature>` prints a feature's tests and a ready test command.
 - Slow suite: `./scripts/ftest.sh --slowest[=N]` first; per-file compile
   usually dominates, so fewer files beat faster tests.
-- Before finishing: `./scripts/fverify.sh --fix`.
+- Before finishing: `./scripts/fverify.sh --fix` (always the full gate; it
+  refuses `--changed`).

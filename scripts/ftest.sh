@@ -8,6 +8,8 @@
 #                                               # affected tests ("light" lane)
 #   ./scripts/ftest.sh                          # full suite ("heavy" lane)
 #   ./scripts/ftest.sh --slowest[=N] [paths]    # + the N slowest files/tests
+#   ./scripts/ftest.sh --changed[=REF]          # only the tests the git diff
+#                                               # (vs HEAD or REF) can affect
 #   ./scripts/ftest.sh --reporter expanded test/core/
 #
 # What it does:
@@ -45,6 +47,13 @@
 # load times are visible): it records the run with the JSON file reporter and
 # prints the N slowest test files (load + run) and tests. Needs `uv`.
 #
+# --changed[=REF] maps `git diff REF` (default HEAD: staged + unstaged) plus
+# untracked files to tests with scripts/fdeps.py (needs `uv`): a feature's
+# tests and its consumers', never less than needed; core/, pubspec, ARB,
+# helpers or anything unplaceable runs the FULL suite (one line says why).
+# Only non-code changes: "nothing to test". A scoped run never stamps the
+# architecture gate; finish with fverify.sh, which always runs everything.
+#
 # Environment: FORGE_QUEUE=0 (no queue), FORGE_QUEUE_SLOTS /
 # FORGE_QUEUE_LIGHT_SLOTS (default 1 each), FORGE_NICE (default 10),
 # FORGE_TEST_CONCURRENCY (flutter test -j; default 4 full, 2 scoped),
@@ -79,12 +88,16 @@ HAS_PATHS=false
 # may filter the architecture test out, so its green run proves nothing.
 STAMPABLE=true
 SLOWEST=""
+CHANGED=false
+CHANGED_REF=""
 remaining=$#
 while [ "$remaining" -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
     --slowest) SLOWEST=10 ;;
     --slowest=*) SLOWEST="${arg#--slowest=}" ;;
+    --changed) CHANGED=true ;;
+    --changed=*) CHANGED=true; CHANGED_REF="${arg#--changed=}" ;;
     -r|--reporter|--reporter=*) HAS_REPORTER=true; set -- "$@" "$arg" ;;
     -j|--concurrency|--concurrency=*|-j[0-9]*) HAS_CONCURRENCY=true; set -- "$@" "$arg" ;;
     -*) STAMPABLE=false; set -- "$@" "$arg" ;;
@@ -102,6 +115,42 @@ case "$SLOWEST" in
   '') ;;
   *[!0-9]*|0) echo "--slowest takes a positive number (e.g. --slowest=20)." >&2; exit 2 ;;
 esac
+# -- --changed: map the git diff to test paths (or the full suite) -----------------
+if [ "$CHANGED" = true ]; then
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "[ftest] --changed: uv not found → full suite"
+  else
+    cd "$PROJECT_ROOT"
+    CHANGED_STATUS=0
+    if [ -n "$CHANGED_REF" ]; then
+      CHANGED_OUT="$(uv run --no-project "$SCRIPT_DIR/fdeps.py" tests-for --ref "$CHANGED_REF")" || CHANGED_STATUS=$?
+    else
+      CHANGED_OUT="$(uv run --no-project "$SCRIPT_DIR/fdeps.py" tests-for)" || CHANGED_STATUS=$?
+    fi
+    if [ "$CHANGED_STATUS" -eq 2 ]; then
+      echo "[ftest] --changed: could not use ref '$CHANGED_REF'." >&2
+      exit 2
+    elif [ "$CHANGED_STATUS" -ne 0 ]; then
+      echo "[ftest] --changed: fdeps failed → full suite"
+    else
+      CHANGED_KIND="$(printf '%s\n' "$CHANGED_OUT" | head -n 1)"
+      CHANGED_SUMMARY="$(printf '%s\n' "$CHANGED_OUT" | sed -n 's/^SUMMARY //p')"
+      echo "[ftest] --changed: $CHANGED_SUMMARY"
+      case "$CHANGED_KIND" in
+        NONE) exit 0 ;;
+        PATHS)
+          while IFS= read -r changed_path; do
+            [ -z "$changed_path" ] && continue
+            set -- "$@" "$changed_path"
+            HAS_PATHS=true
+          done <<EOF_CHANGED
+$(printf '%s\n' "$CHANGED_OUT" | sed '1d;/^SUMMARY /d')
+EOF_CHANGED
+          ;;
+      esac
+    fi
+  fi
+fi
 LANE=heavy
 if [ "$HAS_PATHS" = true ]; then
   LANE=light

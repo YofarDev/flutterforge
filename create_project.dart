@@ -177,6 +177,7 @@ const List<String> shippedScriptAssets = <String>[
   'scripts/fimp.py',
   'scripts/farb.py',
   'scripts/fclean.py',
+  'scripts/fdeps.py',
   'scripts/render_feature.py',
   'scripts/fwire.py',
   'scripts/feature_templates/barrel.dart.tpl',
