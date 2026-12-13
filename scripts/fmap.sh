@@ -43,6 +43,9 @@ for feature_dir in lib/features/*/; do
   [[ -f "lib/features/$f/$f.dart" ]] && flags+=("barrel")
   [[ -d "lib/features/$f/domain/services" ]] && flags+=("service")
   [[ -d "lib/features/$f/data/models" ]] && flags+=("dto")
+  # A module with a presentation layer only: a standalone page, no data.
+  [[ -f "lib/features/$f/${f}_module.dart" && ! -d "lib/features/$f/domain" && ! -d "lib/features/$f/data" \
+    && ! -d "lib/features/$f/presentation/bloc" ]] && flags+=("screen-only")
 
   routes="-"
   wiring="no module"
@@ -50,6 +53,7 @@ for feature_dir in lib/features/*/; do
     register="$(grep -oE 'void register[A-Za-z0-9_]+Feature' "$module" | head -n 1 | sed 's/^void //')" || true
     routes_fn="$(grep -oE '^List<RouteBase> [A-Za-z0-9_]+Routes' "$module" | head -n 1 | sed 's/^List<RouteBase> //')" || true
     di="no"; nav="no"
+    [[ -z "$register" ]] && di="-"  # routes-only module: nothing to register
     [[ -n "$register" ]] && grep -q "${register}(" "$LOCATOR" 2>/dev/null && di="yes"
     [[ -n "$routes_fn" ]] && grep -q "\.\.\.${routes_fn}(" "$ROUTER" 2>/dev/null && nav="yes"
     wiring="DI:$di router:$nav"

@@ -482,6 +482,45 @@ class LeakedData {
       );
     });
 
+    test('accepted: screen-only feature (module + screens, no domain, data '
+        'or barrel)', () async {
+      await expectClean(
+        fixtureWith(<String, String>{
+          'lib/core/router/app_router.dart': withImport(
+            fixtureApp['lib/core/router/app_router.dart']!,
+            "import '../../features/help/help_module.dart';",
+          ),
+          'lib/features/help/help_module.dart': '''
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'presentation/screens/help_screen.dart';
+
+List<RouteBase> helpRoutes() => <RouteBase>[
+  GoRoute(
+    path: '/help',
+    builder: (BuildContext context, GoRouterState state) =>
+        const HelpScreen(),
+  ),
+];
+''',
+          'lib/features/help/presentation/screens/help_screen.dart': '''
+import 'package:material_ui/material_ui.dart';
+
+import '../../../../core/l10n/generated/app_localizations.dart';
+
+class HelpScreen extends StatelessWidget {
+  const HelpScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => const Scaffold();
+}
+''',
+        }),
+        'a feature with only a module and presentation/screens',
+      );
+    });
+
     test('accepted: domain library with a same-layer domain part', () async {
       await expectClean(
         fixtureWith(<String, String>{

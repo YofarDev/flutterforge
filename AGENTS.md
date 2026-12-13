@@ -13,7 +13,7 @@ Included in generated apps; scans are advisory and replace neither verification 
 | `./scripts/fmap.sh` | Start of a session, before exploring files. | Read-only: one line per feature. |
 | `./scripts/ftest.sh [paths] [--slowest[=N]]` | Running tests, with paths while iterating; never a bare `flutter test`. | Waits in a machine-wide queue. Full runs share isolates: tests must not leak global state. |
 | `./scripts/fverify.sh --fix` | Before finishing any app change. | Applies `dart fix` + `dart format`, then checks format, ARB, analysis and tests. Without `--fix`: no rewrites. A pre-commit hook refuses app code that has not passed it. |
-| `./scripts/fgen.sh feature_name [--with-service] [--with-dto]` | Add a new feature. | Writes the scaffold, tests and translations, and wires DI and router. |
+| `./scripts/fgen.sh feature_name [--with-service] [--with-dto] \| [--screen-only]` | Add a new feature; `--screen-only` for a standalone page with no data (help, legal, about). | Writes the scaffold, tests and translations, and wires DI and router (router only with `--screen-only`: module routes, screen, flow test). |
 | `./scripts/fstr.sh key "French" "English" [key "French" "English"]...` | Add localization keys (several triples per call). | Updates both ARB files, regenerates localization. |
 | `./scripts/fl10n.sh` | Find hardcoded user-facing strings. | Read-only. |
 | `./scripts/farb.sh check [arb-dir] [--lang xx]` | After changing translations. | Read-only, blocking. |

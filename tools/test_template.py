@@ -164,6 +164,17 @@ def run_fgen(name: str, cwd: Path, timeout: int = COMMAND_TIMEOUT, flags: list[s
     )
 
 
+def run_app_fgen(app: Path, name: str, flags: list[str] | None = None, timeout: int = COMMAND_TIMEOUT) -> subprocess.CompletedProcess:
+    """Run the fgen.sh SHIPPED inside the generated app (not the template's)."""
+    return subprocess.run(
+        ["bash", str(app / "scripts" / "fgen.sh"), name, *(flags or [])],
+        cwd=str(app),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
 def run_command(command: list[str], cwd: Path, timeout: int = COMMAND_TIMEOUT) -> subprocess.CompletedProcess:
     return subprocess.run(
         command,
@@ -608,6 +619,18 @@ class TestFgenRefusals(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, msg=fmt(result))
                     self.assertFalse((app / "lib" / "features").exists(), msg=result.stderr)
                     self.assertFalse((app / "test" / "features").exists(), msg=result.stderr)
+
+    def test_screen_only_with_data_flags_is_a_usage_error(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fgen_") as raw:
+            parent = Path(raw).resolve()
+            for index, flag in enumerate(["--with-dto", "--with-service"]):
+                with self.subTest(flag=flag):
+                    app = make_fake_app(parent, f"app_{index}")
+                    before = tree_snapshot(app)
+                    result = run_fgen("help", cwd=app, flags=["--screen-only", flag])
+                    self.assertEqual(result.returncode, 64, msg=fmt(result))
+                    self.assertIn("--screen-only cannot be combined", result.stderr)
+                    self.assertEqual(tree_snapshot(app), before)
 
     def test_execution_outside_an_app_writes_nothing(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge_fgen_") as raw:
@@ -1644,6 +1667,28 @@ class TestShippedToolingAllowlist(unittest.TestCase):
             app = self._generate_fast_app(workdir)
             shipped = {path.name for path in (app / "scripts").iterdir()}
             self.assertEqual(shipped, self.ALLOWED_SCRIPTS)
+            # The whole scripts/ tree (feature_templates/ included) matches the
+            # allowlist plus shippedScriptAssets, so a template that is not
+            # distributed fails here instead of in a user's fgen run.
+            assets = re.search(
+                r"shippedScriptAssets\s*=\s*<String>\[(.*?)\];",
+                (REPO_ROOT / "create_project.dart").read_text(),
+                re.S,
+            )
+            self.assertIsNotNone(assets)
+            declared = set(re.findall(r"'(scripts/[^']+)'", assets.group(1)))
+            expected = {f"scripts/{name}" for name in self.ALLOWED_SCRIPTS if name != "feature_templates"} | declared
+            tree = {
+                path.relative_to(app).as_posix()
+                for path in (app / "scripts").rglob("*")
+                if path.is_file() and "__pycache__" not in path.parts and path.name != ".DS_Store"
+            }
+            self.assertEqual(tree, expected)
+            repo_templates = {
+                path.relative_to(REPO_ROOT).as_posix()
+                for path in (REPO_ROOT / "scripts" / "feature_templates").glob("*.tpl")
+            }
+            self.assertLessEqual(repo_templates, tree, "every feature template must ship")
             self.assertFalse((app / "tools").exists(), "test_template.py never ships")
             self.assertEqual(
                 (app / "build.yaml").read_text(),
@@ -2618,6 +2663,35 @@ class TestFwire(unittest.TestCase):
             self.assertIn("    expectFreshInstances<ShopItemCubit>();\n    // fgen:route-cubits", di_test)
             self.assertIn("package:demo_app/features/shop_item/presentation/bloc/shop_item_cubit.dart", di_test)
             self.assertEqual(result.stdout.count("wired: "), 5)
+
+    def test_screen_only_wires_router_and_constants_only(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fwire_") as raw:
+            app = self._app(Path(raw).resolve())
+            before_di = {
+                rel: (app / rel).read_text()
+                for rel in ("lib/core/di/service_locator.dart", "test/core/di/service_locator_test.dart")
+            }
+            result = run_command(
+                ["uv", "run", "--no-project", str(self.FWIRE), "--screen-only", "apply", str(app), *self.ARGS],
+                cwd=app,
+            )
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
+            self.assertEqual(result.stdout.count("wired: "), 2, msg=result.stdout)
+            self.assertIn("...shopItemRoutes(getIt),", (app / "lib/core/router/app_router.dart").read_text())
+            self.assertIn("shopItem = '/shop_item'", (app / "lib/core/router/route_constants.dart").read_text())
+            for rel, text in before_di.items():
+                self.assertEqual((app / rel).read_text(), text, msg=rel)
+
+    def test_screen_only_check_needs_no_di_markers(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge_fwire_") as raw:
+            app = self._app(Path(raw).resolve())
+            for rel in ("lib/core/di/service_locator.dart", "test/core/di/service_locator_test.dart"):
+                (app / rel).write_text(re.sub(r".*// fgen:.*\n", "", (app / rel).read_text()))
+            self.assertEqual(self._run("check", app).returncode, 3)
+            args = ["uv", "run", "--no-project", str(self.FWIRE), "--screen-only"]
+            self.assertEqual(run_command([*args, "check", str(app), *self.ARGS], cwd=app).returncode, 0)
+            result = run_command([*args, "apply", str(app), *self.ARGS], cwd=app)
+            self.assertEqual(result.returncode, 0, msg=fmt(result))
 
     def test_optional_route_cubit_marker_is_never_required(self) -> None:
         # Apps generated before the marker existed keep working with fgen.
@@ -3721,7 +3795,7 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
 
     def test_30_fgen_generates_lean_feature_with_normalized_name(self) -> None:
         """Lean default: no service, no DTO; one flow test is the feature's test."""
-        result = run_fgen("mySecondFeature", cwd=self.app, timeout=SLOW_TIMEOUT)
+        result = run_app_fgen(self.app, "mySecondFeature", timeout=SLOW_TIMEOUT)
         self.assertEqual(result.returncode, 0, msg=fmt(result))
         feature = "lib/features/my_second_feature"
         tests = "test/features/my_second_feature"
@@ -3889,6 +3963,47 @@ class TestGeneratedAppEndToEnd(unittest.TestCase):
         self.assertNotIn(
             "FifthFeatureCubit(getIt<IFifthFeatureRepository>())", module
         )
+
+    def test_31d_shipped_fgen_screen_only_generates_a_static_page(self) -> None:
+        """--screen-only through the SHIPPED fgen.sh: module routes + screen +
+        flow test, router and route constant wired, no DI, no data layers."""
+        locator = self.app / "lib/core/di/service_locator.dart"
+        di_test = self.app / "test/core/di/service_locator_test.dart"
+        locator_before = locator.read_text()
+        di_test_before = di_test.read_text()
+        result = run_app_fgen(self.app, "help", flags=["--screen-only"], timeout=SLOW_TIMEOUT)
+        self.assertEqual(result.returncode, 0, msg=fmt(result))
+        generated = sorted(
+            p.relative_to(self.app).as_posix()
+            for root in ("lib/features/help", "test/features/help")
+            for p in (self.app / root).rglob("*")
+            if p.is_file()
+        )
+        self.assertEqual(
+            generated,
+            [
+                "lib/features/help/help_module.dart",
+                "lib/features/help/presentation/screens/help_screen.dart",
+                "test/features/help/help_flow_test.dart",
+            ],
+        )
+        module = (self.app / "lib/features/help/help_module.dart").read_text()
+        self.assertIn("List<RouteBase> helpRoutes(GetIt getIt)", module)
+        self.assertNotIn("registerHelpFeature", module)
+        self.assertIn("...helpRoutes(getIt),", (self.app / "lib/core/router/app_router.dart").read_text())
+        self.assertIn("help = '/help'", (self.app / "lib/core/router/route_constants.dart").read_text())
+        self.assertEqual(locator.read_text(), locator_before)
+        self.assertEqual(di_test.read_text(), di_test_before)
+        arb_en = (self.app / "lib/core/l10n/app_localizations_en.arb").read_text()
+        arb_fr = (self.app / "lib/core/l10n/app_localizations_fr.arb").read_text()
+        for arb in (arb_en, arb_fr):
+            self.assertIn('"helpTitle"', arb)
+            self.assertIn('"helpBody"', arb)
+        self.assertNotIn('"helpData"', arb_en)
+        tested = run_command(["bash", "scripts/ftest.sh", "test/features/help/"], cwd=self.app, timeout=SLOW_TIMEOUT)
+        self.assertEqual(tested.returncode, 0, msg=fmt(tested))
+        analyzed = run_command(["flutter", "analyze", "--no-pub", "lib", "test"], cwd=self.app, timeout=SLOW_TIMEOUT)
+        self.assertEqual(analyzed.returncode, 0, msg=fmt(analyzed))
 
     def test_32_app_with_generated_features_passes_fverify(self) -> None:
         self._prepare_app(self.app)

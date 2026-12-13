@@ -153,7 +153,8 @@ How much structure a screen gets:
   its module and its own screen file, no new feature.
 - A standalone page with no data (help, legal, about) gets a module with its
   route, a localized screen and a test of its one useful action: no
-  repository, model or cubit.
+  repository, model or cubit. `./scripts/fgen.sh <name> --screen-only`
+  generates it (module routes, screen, flow test; no DI registration).
 - A feature that reads or writes data gets the default scaffold below.
 
 1. New feature → `./scripts/fgen.sh` (lean by default; `--with-dto` only for a

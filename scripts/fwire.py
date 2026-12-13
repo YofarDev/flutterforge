@@ -10,6 +10,10 @@ Inserts, at the `// fgen:` markers:
 Usage:
   fwire.py check APP_ROOT SNAKE PASCAL CAMEL PROJECT   # before generation
   fwire.py apply APP_ROOT SNAKE PASCAL CAMEL PROJECT   # after publishing
+  ... add --screen-only (anywhere) for a feature with a module routes function
+      only (no register function, no repository, no cubit): wires just the
+      router and the route constant; the DI markers are neither required nor
+      touched.
 
 `check` runs before anything is written: it exits 1 on a route-constant
 collision and 3 when a marker is missing (naming the marker line to add), so
@@ -30,9 +34,10 @@ import sys
 from pathlib import Path
 
 
-def plan(snake: str, pascal: str, camel: str, project: str) -> list[dict]:
+def plan(snake: str, pascal: str, camel: str, project: str,
+         screen_only: bool = False) -> list[dict]:
     module = f"features/{snake}/{snake}_module.dart"
-    return [
+    steps = [
         {
             "path": "lib/core/di/service_locator.dart",
             "marker": "// fgen:register-features",
@@ -70,6 +75,11 @@ def plan(snake: str, pascal: str, camel: str, project: str) -> list[dict]:
             "optional": True,
         },
     ]
+    if screen_only:
+        # No registrations, repository or cubit: only the route is wired.
+        di_paths = {"lib/core/di/service_locator.dart", "test/core/di/service_locator_test.dart"}
+        steps = [s for s in steps if s["path"] not in di_paths]
+    return steps
 
 
 def read(path: Path) -> str:
@@ -109,12 +119,14 @@ def add_imports(text: str, imports: list[str]) -> str:
 
 
 def main(argv: list[str]) -> int:
+    screen_only = "--screen-only" in argv
+    argv = [a for a in argv if a != "--screen-only"]
     if len(argv) != 6 or argv[0] not in {"check", "apply"}:
         print(__doc__, file=sys.stderr)
         return 64
     mode, root, snake, pascal, camel, project = argv
     app = Path(root)
-    steps = plan(snake, pascal, camel, project)
+    steps = plan(snake, pascal, camel, project, screen_only)
 
     constants = app / "lib/core/router/route_constants.dart"
     if re.search(rf"\bstatic const String {re.escape(camel)}\b", read(constants)):

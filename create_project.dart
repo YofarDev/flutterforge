@@ -194,6 +194,9 @@ const List<String> shippedScriptAssets = <String>[
   'scripts/feature_templates/cubit.dart.tpl',
   'scripts/feature_templates/screen.dart.tpl',
   'scripts/feature_templates/dto_test.dart.tpl',
+  'scripts/feature_templates/module_screen_only.dart.tpl',
+  'scripts/feature_templates/screen_static.dart.tpl',
+  'scripts/feature_templates/flow_test_static.dart.tpl',
 ];
 
 final RegExp packageNamePattern = RegExp(r'^[a-z][a-z0-9_]*$');

@@ -8,6 +8,7 @@
 #   fgen.sh <feature_name> --with-service             # + domain coordination seam
 #   fgen.sh <feature_name> --with-dto                 # + transport/domain split
 #   fgen.sh <feature_name> --with-service --with-dto  # full layout
+#   fgen.sh <feature_name> --screen-only              # page with no data
 #
 #   - Must run inside a FlutterForge application. The app root is resolved by
 #     walking up from the current directory until a pubspec.yaml + lib/ pair
@@ -28,6 +29,14 @@
 #     mapping, rules or interactions land (flutter-testing skill). The data
 #     source placeholder is NOT a real transport schema — introduce
 #     --with-dto when a real transport representation exists.
+#   - --screen-only generates a standalone page with no data (help, legal,
+#     about): `<f>_module.dart` with `<f>Routes(GetIt)` only (no register
+#     function), a localized static screen (`<f>Title`, `<f>Body` keys) and a
+#     flow test that pumps the route through a real GoRouter. No barrel,
+#     repository, model, data source or cubit. Wired into the router and route
+#     constants only (not service_locator.dart, not the DI smoke test).
+#     Combined with --with-dto or --with-service it is a usage error (exit 64,
+#     nothing written).
 #   - --with-dto additionally generates the transport DTO (with JSON
 #     serialization), the DTO→domain conversion, and one DTO mapping test.
 #   - --with-service additionally generates a PLACEHOLDER domain service
@@ -65,13 +74,16 @@ err() {
 }
 
 usage() {
-    echo "Usage: $0 <feature_name> [--with-service] [--with-dto]"
+    echo "Usage: $0 <feature_name> [--with-service] [--with-dto | --screen-only]"
     echo ""
     echo "  (default)      lean layout: model, repository interface + impl,"
     echo "                 placeholder data source, cubit, screen, tests"
     echo "  --with-service insert a placeholder domain service (remove it or"
     echo "                 grow it into real coordination logic)"
     echo "  --with-dto     add a transport DTO with serialization and mapping"
+    echo "  --screen-only  standalone page with no data (help, legal, about): module"
+    echo "                 with its route, localized screen, flow test; no data layers"
+    echo "                 (not combinable with --with-service / --with-dto)"
     echo ""
     echo "Example: $0 user_profile"
     echo "Example: $0 auth --with-service --with-dto"
@@ -89,6 +101,7 @@ fi
 FEATURE_NAME="$1"
 WITH_SERVICE=false
 WITH_DTO=false
+SCREEN_ONLY=false
 
 shift
 while [ $# -gt 0 ]; do
@@ -99,6 +112,9 @@ while [ $# -gt 0 ]; do
         --with-dto)
             WITH_DTO=true
             ;;
+        --screen-only)
+            SCREEN_ONLY=true
+            ;;
         *)
             err "Unknown option: '$1'."
             echo ""
@@ -108,6 +124,14 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+if [ "$SCREEN_ONLY" = true ] && { [ "$WITH_SERVICE" = true ] || [ "$WITH_DTO" = true ]; }; then
+    err "--screen-only cannot be combined with --with-service or --with-dto:"
+    err "a screen-only page has no repository, data source or cubit."
+    echo ""
+    usage
+    exit 64
+fi
 
 if [ -z "$FEATURE_NAME" ]; then
     err "Feature name cannot be empty."
@@ -183,6 +207,17 @@ FEATURE_CAMEL="$(to_camel "$FEATURE_SNAKE")"
 # already exist (collision check happens before any write).
 L10N_TITLE_KEY="${FEATURE_CAMEL}Title"
 L10N_DATA_KEY="${FEATURE_CAMEL}Data"
+L10N_BODY_KEY="${FEATURE_CAMEL}Body"
+L10N_TITLE_FR="Exemple $FEATURE_PASCAL"
+L10N_TITLE_EN="$FEATURE_PASCAL example"
+L10N_SECOND_KEY="$L10N_DATA_KEY"
+L10N_SECOND_FR="Données : {name}"
+L10N_SECOND_EN="Data: {name}"
+if [ "$SCREEN_ONLY" = true ]; then
+    L10N_SECOND_KEY="$L10N_BODY_KEY"
+    L10N_SECOND_FR="Texte de la page $FEATURE_PASCAL."
+    L10N_SECOND_EN="$FEATURE_PASCAL page text."
+fi
 
 # --- 4. Compute output paths; refuse existing targets ------------------------------
 
@@ -209,7 +244,7 @@ done
 # collision a clean refusal: nothing is staged, published, or generated.
 for arb in "$APP_ROOT/lib/core/l10n/app_localizations_en.arb" \
            "$APP_ROOT/lib/core/l10n/app_localizations_fr.arb"; do
-    for key in "$L10N_TITLE_KEY" "$L10N_DATA_KEY"; do
+    for key in "$L10N_TITLE_KEY" "$L10N_SECOND_KEY"; do
         if [ -f "$arb" ] && grep -Eq "\"${key}\"[[:space:]]*:" "$arb"; then
             err "Refusing to generate: localization key '$key' already exists in"
             err "$arb."
@@ -279,12 +314,16 @@ if command -v dart &> /dev/null; then
     fi
 fi
 
-echo "Generating feature $FEATURE_SNAKE (lean$( [ "$WITH_SERVICE" = true ] && printf ' + service' )$( [ "$WITH_DTO" = true ] && printf ' + dto' )) in $PROJECT_NAME..."
+if [ "$SCREEN_ONLY" = true ]; then
+    echo "Generating feature $FEATURE_SNAKE (screen only) in $PROJECT_NAME..."
+else
+    echo "Generating feature $FEATURE_SNAKE (lean$( [ "$WITH_SERVICE" = true ] && printf ' + service' )$( [ "$WITH_DTO" = true ] && printf ' + dto' )) in $PROJECT_NAME..."
+fi
 
 # Templates are explicit shipped assets; render data without shell evaluation.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE_DIR="$SCRIPT_DIR/feature_templates"
-for template in barrel.dart.tpl module.dart.tpl flow_test.dart.tpl domain_model.dart.tpl repository_contract.dart.tpl domain_service.dart.tpl remote_datasource.dart.tpl dto.dart.tpl repository_impl_imports.dart.tpl repository_impl_dto_import.dart.tpl repository_impl_body.dart.tpl state.dart.tpl cubit.dart.tpl screen.dart.tpl dto_test.dart.tpl; do
+for template in barrel.dart.tpl module.dart.tpl flow_test.dart.tpl domain_model.dart.tpl repository_contract.dart.tpl domain_service.dart.tpl remote_datasource.dart.tpl dto.dart.tpl repository_impl_imports.dart.tpl repository_impl_dto_import.dart.tpl repository_impl_body.dart.tpl state.dart.tpl cubit.dart.tpl screen.dart.tpl dto_test.dart.tpl module_screen_only.dart.tpl screen_static.dart.tpl flow_test_static.dart.tpl; do
     if [ ! -f "$TEMPLATE_DIR/$template" ]; then
         err "Required feature template missing: $template"
         exit 1
@@ -294,7 +333,11 @@ done
 [ -f "$SCRIPT_DIR/fwire.py" ] || { err "Feature wiring helper missing."; exit 1; }
 # Refuse a route-constant collision or a missing `// fgen:` marker before
 # anything is written, so a feature is never published half-wired.
-uv run --no-project "$SCRIPT_DIR/fwire.py" check "$APP_ROOT" "$FEATURE_SNAKE" "$FEATURE_PASCAL" "$FEATURE_CAMEL" "$PROJECT_NAME" && CHECK_STATUS=0 || CHECK_STATUS=$?
+FWIRE_FLAGS=()
+if [ "$SCREEN_ONLY" = true ]; then
+    FWIRE_FLAGS=(--screen-only)
+fi
+uv run --no-project "$SCRIPT_DIR/fwire.py" ${FWIRE_FLAGS[@]+"${FWIRE_FLAGS[@]}"} check "$APP_ROOT" "$FEATURE_SNAKE" "$FEATURE_PASCAL" "$FEATURE_CAMEL" "$PROJECT_NAME" && CHECK_STATUS=0 || CHECK_STATUS=$?
 if [ "$CHECK_STATUS" -eq 3 ]; then
     err "Refusing to generate: restore the markers above, then re-run."
     exit 1
@@ -326,14 +369,15 @@ STAGE_TEST="$STAGE_ROOT/test/features/$FEATURE_SNAKE"
 # the optional directories into an unquoted variable for word splitting — an
 # app root containing spaces would silently create wrong directories and the
 # later template writes would fail with "No such file or directory".
-mkdir -p \
-    "$STAGE_LIB/data/datasources" \
-    "$STAGE_LIB/data/repositories" \
-    "$STAGE_LIB/domain/models" \
-    "$STAGE_LIB/domain/repositories" \
-    "$STAGE_LIB/presentation/bloc" \
-    "$STAGE_LIB/presentation/screens" \
-    "$STAGE_TEST"
+mkdir -p "$STAGE_LIB/presentation/screens" "$STAGE_TEST"
+if [ "$SCREEN_ONLY" != true ]; then
+    mkdir -p \
+        "$STAGE_LIB/data/datasources" \
+        "$STAGE_LIB/data/repositories" \
+        "$STAGE_LIB/domain/models" \
+        "$STAGE_LIB/domain/repositories" \
+        "$STAGE_LIB/presentation/bloc"
+fi
 if [ "$WITH_DTO" = true ]; then
     mkdir -p "$STAGE_LIB/data/models" "$STAGE_TEST/data/models"
 fi
@@ -341,6 +385,12 @@ if [ "$WITH_SERVICE" = true ]; then
     mkdir -p "$STAGE_LIB/domain/services"
 fi
 
+# --- 6-18b (screen-only). A standalone page: route module, static screen, flow test.
+if [ "$SCREEN_ONLY" = true ]; then
+    render_job w "$STAGE_LIB/${FEATURE_SNAKE}_module.dart" module_screen_only.dart.tpl FEATURE_CAMEL "$FEATURE_CAMEL" FEATURE_PASCAL "$FEATURE_PASCAL" FEATURE_SNAKE "$FEATURE_SNAKE"
+    render_job w "$STAGE_LIB/presentation/screens/${FEATURE_SNAKE}_screen.dart" screen_static.dart.tpl FEATURE_PASCAL "$FEATURE_PASCAL" L10N_BODY_KEY "$L10N_BODY_KEY" L10N_TITLE_KEY "$L10N_TITLE_KEY"
+    render_job w "$STAGE_TEST/${FEATURE_SNAKE}_flow_test.dart" flow_test_static.dart.tpl FEATURE_CAMEL "$FEATURE_CAMEL" FEATURE_PASCAL "$FEATURE_PASCAL" FEATURE_SNAKE "$FEATURE_SNAKE" L10N_BODY_KEY "$L10N_BODY_KEY" L10N_TITLE_KEY "$L10N_TITLE_KEY" PROJECT_NAME "$PROJECT_NAME"
+else
 # --- 6. Domain Layer: Model (Freezed, lean: no JSON serialization) -------------------
 # The domain model is the app's representation. Without --with-dto there is no
 # transport schema to serialize against, so no fromJson/$...g.dart is emitted;
@@ -460,6 +510,8 @@ if [ "$WITH_DTO" = true ]; then
 fi
 render_job w "$STAGE_TEST/${FEATURE_SNAKE}_flow_test.dart" flow_test.dart.tpl DATA_SOURCE_RETURN_TYPE "$DATA_SOURCE_RETURN_TYPE" FEATURE_CAMEL "$FEATURE_CAMEL" FEATURE_PASCAL "$FEATURE_PASCAL" FEATURE_SNAKE "$FEATURE_SNAKE" FLOW_TEST_DATA "$FLOW_TEST_DATA" FLOW_TEST_DATA_IMPORT "$FLOW_TEST_DATA_IMPORT" L10N_DATA_KEY "$L10N_DATA_KEY" PROJECT_NAME "$PROJECT_NAME"
 
+fi
+
 # --- 18c. Render every queued file in one process (nothing written on error) -------
 if ! uv run --no-project "$SCRIPT_DIR/render_feature.py" --batch "$STAGE_ROOT/render.jobs"; then
     err "Rendering failed; nothing was published."
@@ -476,7 +528,7 @@ mv "$STAGE_TEST" "$TEST_FEATURE_DIR"
 # Right after publishing: wiring needs no codegen, so a later localization or
 # build_runner failure leaves the feature wired rather than silently orphaned.
 
-WIRE_OUTPUT="$(uv run --no-project "$SCRIPT_DIR/fwire.py" apply "$APP_ROOT" "$FEATURE_SNAKE" "$FEATURE_PASCAL" "$FEATURE_CAMEL" "$PROJECT_NAME")" && WIRE_STATUS=0 || WIRE_STATUS=$?
+WIRE_OUTPUT="$(uv run --no-project "$SCRIPT_DIR/fwire.py" ${FWIRE_FLAGS[@]+"${FWIRE_FLAGS[@]}"} apply "$APP_ROOT" "$FEATURE_SNAKE" "$FEATURE_PASCAL" "$FEATURE_CAMEL" "$PROJECT_NAME")" && WIRE_STATUS=0 || WIRE_STATUS=$?
 WIRED_FILES=()
 while IFS= read -r line; do
     case "$line" in
@@ -497,24 +549,24 @@ fi
 TOOL_LOG="$STAGE_ROOT/tools.log"
 FSTR="$APP_ROOT/scripts/fstr.sh"
 if [ -f "$FSTR" ]; then
-    echo "Adding localization keys ($L10N_TITLE_KEY, $L10N_DATA_KEY)..."
-    if ! bash "$FSTR" "$L10N_TITLE_KEY" "Exemple $FEATURE_PASCAL" "$FEATURE_PASCAL example" \
-        "$L10N_DATA_KEY" "Données : {name}" "Data: {name}" "$APP_ROOT" > "$TOOL_LOG" 2>&1; then
+    echo "Adding localization keys ($L10N_TITLE_KEY, $L10N_SECOND_KEY)..."
+    if ! bash "$FSTR" "$L10N_TITLE_KEY" "${L10N_TITLE_FR}" "${L10N_TITLE_EN}" \
+        "$L10N_SECOND_KEY" "${L10N_SECOND_FR}" "${L10N_SECOND_EN}" "$APP_ROOT" > "$TOOL_LOG" 2>&1; then
         tail -n 30 "$TOOL_LOG" >&2
         err ""
         err "Localization failed (missing key, collision, or gen-l10n error). The new"
         err "feature '$FEATURE_SNAKE' was published but is INCOMPLETE: the screen"
-        err "references the '$L10N_TITLE_KEY' and '$L10N_DATA_KEY' keys."
+        err "references the '$L10N_TITLE_KEY' and '$L10N_SECOND_KEY' keys."
         err "Fix the error above, then re-run:"
-        err "  bash scripts/fstr.sh $L10N_TITLE_KEY \"Exemple $FEATURE_PASCAL\" \"$FEATURE_PASCAL example\" $L10N_DATA_KEY \"Données : {name}\" \"Data: {name}\""
+        err "  bash scripts/fstr.sh $L10N_TITLE_KEY \"$L10N_TITLE_FR\" \"$L10N_TITLE_EN\" $L10N_SECOND_KEY \"$L10N_SECOND_FR\" \"$L10N_SECOND_EN\""
         exit 1
     fi
 else
     err "scripts/fstr.sh not found in this application. The screen references the"
-    err "localization keys '$L10N_TITLE_KEY' and '$L10N_DATA_KEY' — add them before"
+    err "localization keys '$L10N_TITLE_KEY' and '$L10N_SECOND_KEY' — add them before"
     err "the app compiles:"
-    err "  bash scripts/fstr.sh $L10N_TITLE_KEY \"Exemple $FEATURE_PASCAL\" \"$FEATURE_PASCAL example\""
-    err "  bash scripts/fstr.sh $L10N_DATA_KEY \"Données : {name}\" \"Data: {name}\""
+    err "  bash scripts/fstr.sh $L10N_TITLE_KEY \"$L10N_TITLE_FR\" \"$L10N_TITLE_EN\""
+    err "  bash scripts/fstr.sh $L10N_SECOND_KEY \"$L10N_SECOND_FR\" \"$L10N_SECOND_EN\""
     exit 1
 fi
 
@@ -577,18 +629,28 @@ if [ "$ANALYZE_STATUS" -ne 0 ]; then
     exit 1
 fi
 if [ "$WIRE_STATUS" -eq 0 ]; then
-    echo -e "${GREEN}✓ Wired: registered in service_locator.dart, route /${FEATURE_SNAKE} added, DI smoke test updated.${NC}"
+    if [ "$SCREEN_ONLY" = true ]; then
+        echo -e "${GREEN}✓ Wired: route /${FEATURE_SNAKE} added to app_router.dart and route_constants.dart.${NC}"
+    else
+        echo -e "${GREEN}✓ Wired: registered in service_locator.dart, route /${FEATURE_SNAKE} added, DI smoke test updated.${NC}"
+    fi
 else
     err "Feature generated but NOT fully wired — see the manual edits above."
 fi
 echo "Next:"
-echo "  1. Replace the placeholder data source with real I/O:"
-echo "     lib/features/$FEATURE_SNAKE/data/datasources/${FEATURE_SNAKE}_remote_datasource.dart"
-if [ "$WITH_SERVICE" = true ]; then
-    echo "  2. Give ${FEATURE_PASCAL}Service real rules, or delete it (a forwarding service is not required)."
-    echo "  3. ./scripts/fverify.sh --fix"
-else
+if [ "$SCREEN_ONLY" = true ]; then
+    echo "  1. Write the page: lib/features/$FEATURE_SNAKE/presentation/screens/${FEATURE_SNAKE}_screen.dart"
+    echo "     and its texts ($L10N_TITLE_KEY, $L10N_SECOND_KEY in the ARB files)."
     echo "  2. ./scripts/fverify.sh --fix"
+else
+    echo "  1. Replace the placeholder data source with real I/O:"
+    echo "     lib/features/$FEATURE_SNAKE/data/datasources/${FEATURE_SNAKE}_remote_datasource.dart"
+    if [ "$WITH_SERVICE" = true ]; then
+        echo "  2. Give ${FEATURE_PASCAL}Service real rules, or delete it (a forwarding service is not required)."
+        echo "  3. ./scripts/fverify.sh --fix"
+    else
+        echo "  2. ./scripts/fverify.sh --fix"
+    fi
 fi
 if [ "$WIRE_STATUS" -ne 0 ]; then
     exit 1
