@@ -20,6 +20,8 @@ _spec.loader.exec_module(fshots)
 
 SIZE = (40, 80)
 IPAD = (60, 80)
+DUO_OUTER = (40, 58)  # the foldable test device: outer and inner display
+DUO_INNER = (56, 80)
 
 
 # --------------------------------------------------------------------------- fixtures
@@ -75,7 +77,10 @@ def make_app(tmp, locales=None, copy=None, slides=None, devices=("iphone",), cro
         promo_locales = [l for l, d in locales.items() if d["tier"] != "P"]
     devs = {}
     table = {"iphone": ("ASC 6.9", "UDID-PHONE", SIZE, "iphone-6.9"),
-             "ipad": ("ASC 13", "UDID-PAD", IPAD, "ipad-13")}
+             "ipad": ("ASC 13", "UDID-PAD", IPAD, "ipad-13"),
+             # a foldable: one simulator, one entry per pose (outer and inner display)
+             "duo-outer": ("ASC Duo", "UDID-DUO", DUO_OUTER, "iphone-duo-outer"),
+             "duo-inner": ("ASC Duo", "UDID-DUO", DUO_INNER, "iphone-duo-inner")}
     for key in devices:
         sim, udid, size, folder = table[key]
         promo = {"app": {"name": "Demo", "slug": "demo"}, "locales": promo_locales, "fallback_locale": "en-US",
@@ -575,13 +580,28 @@ class FakeSim:
 
     def install(self, monkeypatch):
         monkeypatch.setattr(fshots, "booted_sims", lambda: list(self.booted))
-        monkeypatch.setattr(fshots, "sim_boot", lambda u: self.calls.append(("boot", u)))
-        monkeypatch.setattr(fshots, "sim_shutdown", lambda u: self.calls.append(("down", u)))
+        monkeypatch.setattr(fshots, "sim_boot", self.boot)
+        monkeypatch.setattr(fshots, "sim_shutdown", self.shutdown)
+        monkeypatch.setattr(fshots, "sim_pose", lambda u, size: None)
+
+    def boot(self, udid):
+        self.calls.append(("boot", udid))
+        self.booted.append((udid, udid))
+
+    def shutdown(self, udid):
+        self.calls.append(("down", udid))
+        self.booted = [b for b in self.booted if b[0] != udid]
 
 
-def fake_flutter(root, fail_once=None, attempts=None):
-    """run_process stand-in: writes captures and protocol lines for the requested locales."""
+DEVICE_SIZES = {"iphone": SIZE, "ipad": IPAD, "duo-outer": DUO_OUTER, "duo-inner": DUO_INNER}
+
+
+def fake_flutter(root, fail_once=None, attempts=None, sizes=None):
+    """run_process stand-in: writes captures and protocol lines for the requested locales.
+
+    Captures take the configured size of the device, or `sizes[device]` (a wrong pose)."""
     state = {"n": 0}
+    sizes = dict(DEVICE_SIZES, **(sizes or {}))
 
     def fake(cmd, cwd, on_line, idle_seconds):
         state["n"] += 1
@@ -595,9 +615,10 @@ def fake_flutter(root, fail_once=None, attempts=None):
             if fail_once == code and state["n"] == 1:
                 on_line("STORE fail a: boom\n")
                 continue
+            size = sizes[defs["DEVICE"]]
             for i, s in enumerate(shots):
-                mkpng(out / code / defs["DEVICE"] / ("%02d_%s.png" % (i + 1, s)), SIZE, seed=i)
-                on_line("STORE shot %02d_%s 40x80\n" % (i + 1, s))
+                mkpng(out / code / defs["DEVICE"] / ("%02d_%s.png" % (i + 1, s)), size, seed=i)
+                on_line("STORE shot %02d_%s %dx%d\n" % (i + 1, s, size[0], size[1]))
             on_line("STORE locale-done %s 3s\n" % code)
         return 0, None
 
@@ -713,6 +734,26 @@ def test_capture_missing_shot_after_done(tmp_path, capsys, monkeypatch):
     code, lines = run(root, capsys, "capture", "--locales", "en-US", "--retries", "0")
     assert code == 1 and any("missing shots: b" in l for l in lines)
     assert not (root / "build/store_shots/captures/en/iphone/.done").exists()
+
+
+def test_capture_wrong_size_is_not_done(tmp_path, capsys, monkeypatch):
+    # a foldable simulator left in the other pose captures a full set at the
+    # other display's size: report it, write no marker, do not retry
+    root = make_app(tmp_path, devices=("duo-outer", "duo-inner"))
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    attempts = []
+    monkeypatch.setattr(fshots, "run_process",
+                        fake_flutter(root, attempts=attempts, sizes={"duo-inner": DUO_OUTER}))
+    code, lines = run(root, capsys, "capture")
+    assert code == 1, lines
+    assert any(l.startswith("ERR capture duo-inner/en: 01_a.png is %dx%d, expected %dx%d" % (DUO_OUTER + DUO_INNER))
+               for l in lines), lines
+    assert "locales=2/4" in summary(lines)
+    assert attempts == ["en,fr", "en,fr"]  # one run per device, no retry of the wrong pose
+    assert sim.calls == [("boot", "UDID-DUO"), ("down", "UDID-DUO")]  # one boot for both displays
+    assert (root / "build/store_shots/captures/en/duo-outer/.done").is_file()
+    assert not (root / "build/store_shots/captures/en/duo-inner/.done").exists()
 
 
 # --------------------------------------------------------------------------- render staging / install
@@ -847,6 +888,135 @@ def test_capture_boot_failure_reports_and_shuts_down(tmp_path, capsys, monkeypat
     code, lines = run(root, capsys, "capture")
     assert code == 1 and any("did not boot" in l for l in lines)
     assert sim.calls == [("down", "UDID-PHONE")]
+
+
+class FakeDuo:
+    """A foldable behind `sim_screens` and `hub_press`: folds and rotates like Device Hub."""
+    TURN = ["landscapeRight", "portraitUpsideDown", "landscapeLeft", "portrait"]
+
+    def __init__(self, monkeypatch, works=True):
+        self.open, self.turn, self.works, self.pressed = False, 0, works, []
+        self.glitch = 2  # right after a boot, the other display reads as active
+        monkeypatch.setattr(fshots, "sim_screens", self.screens)
+        monkeypatch.setattr(fshots, "hub_press", self.press)
+        self.now = 0.0
+        monkeypatch.setattr(fshots.time, "time", lambda: self.now)
+        monkeypatch.setattr(fshots.time, "sleep", self.sleep)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def screens(self, udid):
+        inner = self.open != (self.glitch > 0)
+        self.glitch -= 1
+        return ([(DUO_OUTER, True, not inner), (DUO_INNER, False, inner)],
+                self.TURN[self.turn] if inner else "portrait")
+
+    def press(self, udid, button):
+        self.pressed.append(button)
+        if not self.works:
+            return "osascript is not allowed assistive access"
+        if button == "Rotate Right":
+            self.turn = (self.turn + 1) % 4
+        else:
+            self.open = button == "Open"
+        return "ok"
+
+
+def test_sim_pose_unfolds_and_rotates(monkeypatch):
+    duo = FakeDuo(monkeypatch)
+    assert fshots.sim_pose("U", DUO_OUTER) is None and duo.pressed == []  # a boot starts folded
+    assert fshots.sim_pose("U", DUO_INNER) is None
+    assert duo.pressed == ["Open"] + ["Rotate Right"] * 3  # unfolds to landscape
+    duo.pressed.clear()
+    assert fshots.sim_pose("U", DUO_INNER[::-1]) is None and duo.pressed == ["Rotate Right"]
+    duo.pressed.clear()
+    assert fshots.sim_pose("U", DUO_OUTER) is None and duo.pressed == ["Closed"]
+
+
+def test_sim_pose_reports_what_blocks_it(monkeypatch):
+    duo = FakeDuo(monkeypatch, works=False)
+    assert "not allowed assistive access" in fshots.sim_pose("U", DUO_INNER)
+    assert "Accessibility" in fshots.sim_pose("U", DUO_INNER)
+    duo.pressed.clear()
+    assert fshots.sim_pose("U", SIZE) == "no display of 40x80 (it has 40x58, 56x80)"
+    assert "landscape is not supported" in fshots.sim_pose("U", DUO_OUTER[::-1])
+    assert duo.pressed == []
+
+
+def test_sim_pose_leaves_other_simulators_alone(monkeypatch):
+    monkeypatch.setattr(fshots, "hub_press", lambda *a: pytest.fail("pressed"))
+    for state in (None, ([(SIZE, True, True)], "portrait")):  # no devicectl answer, one display
+        monkeypatch.setattr(fshots, "sim_screens", lambda u: state)
+        assert fshots.sim_pose("U", IPAD) is None
+
+
+def test_sim_screens_reads_devicectl(monkeypatch):
+    def display(size, kind, **kw):
+        return dict({"nativeSize": list(size), "type": {kind: {}}}, **kw)
+
+    def answer(stdout):
+        monkeypatch.setattr(fshots.subprocess, "run", lambda cmd, **kw: fshots.subprocess.CompletedProcess(cmd, 0, stdout, ""))
+        return fshots.sim_screens("U")
+
+    info = {"displays": [display(DUO_OUTER, "integrated", primary=True, active=False),
+                         display(DUO_INNER, "integrated", primary=False, active=True),
+                         display((720, 480), "external", active=False)],
+            "orientation": {"currentDeviceOrientation": "landscapeRight"}}
+    assert answer(json.dumps({"result": info})) == (
+        [(DUO_OUTER, True, False), (DUO_INNER, False, True)], "landscapeRight")
+    assert answer("") is None and answer('{"result": {}}') is None
+
+
+def test_capture_boots_a_foldable_once(tmp_path, capsys, monkeypatch):
+    up, down = ("boot", "UDID-DUO"), ("down", "UDID-DUO")
+    for order, calls in ((("iphone", "duo-outer", "duo-inner"),
+                          [("boot", "UDID-PHONE"), ("down", "UDID-PHONE"), up, down]),
+                         # folding back needs a boot to be in portrait for sure
+                         (("duo-inner", "duo-outer"), [up, down, up, down])):
+        root = make_app(tmp_path / order[0], devices=order)
+        sim = FakeSim()
+        sim.install(monkeypatch)
+        monkeypatch.setattr(fshots, "run_process", fake_flutter(root))
+        code, lines = run(root, capsys, "capture")
+        assert code == 0 and sim.calls == calls, lines
+    # the second display is already captured: the simulator is still shut down
+    root = make_app(tmp_path / "resume", devices=("duo-outer", "duo-inner"))
+    monkeypatch.setattr(fshots, "run_process", fake_flutter(root))
+    assert run(root, capsys, "capture", "--devices", "duo-inner")[0] == 0
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    assert run(root, capsys, "capture")[0] == 0
+    assert sim.calls == [up, down]
+
+
+def test_capture_reboots_a_foldable_shut_down_between_displays(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path, devices=("duo-outer", "duo-inner"))
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    inner = fake_flutter(root)
+
+    def shut_down_by_someone_else(*args):
+        res = inner(*args)
+        sim.booted = []
+        return res
+
+    monkeypatch.setattr(fshots, "run_process", shut_down_by_someone_else)
+    assert run(root, capsys, "capture")[0] == 0
+    assert sim.calls == [("boot", "UDID-DUO"), ("boot", "UDID-DUO"), ("down", "UDID-DUO")]
+
+
+def test_capture_pose_failure_runs_nothing(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path, devices=("duo-inner",))
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    asked = []
+    monkeypatch.setattr(fshots, "sim_pose", lambda u, size: asked.append((u, size)) or "pose not set: x")
+    monkeypatch.setattr(fshots, "run_process", lambda *a: pytest.fail("captured in the wrong pose"))
+    code, lines = run(root, capsys, "capture")
+    assert code == 1 and any(l == "ERR capture duo-inner: pose not set: x" for l in lines), lines
+    assert asked == [("UDID-DUO", DUO_INNER)]
+    assert sim.calls == [("boot", "UDID-DUO"), ("down", "UDID-DUO")]
 
 
 def test_copy_check_split_font_and_installed_namesake(tmp_path, capsys, fonts):

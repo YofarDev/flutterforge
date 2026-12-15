@@ -41,6 +41,39 @@ copy: {sources: [en-GB, fr-FR]}
 Run `fshots.sh --config docs/play-store/store_shots.yaml copy-check` (device paths are
 relative to the app root).
 
+### Foldable devices (iPhone Duo)
+
+One simulator has both displays and an app runs on the one its pose shows, so give each
+display its own device entry with the same `udid`, its own size, folder and promo
+(`output.devices` takes a `WxH` canvas):
+
+```yaml
+devices:
+  duo-outer: {simulator: "ASC Duo", udid: ..., size: [1398, 2034],
+              folder: iphone-duo-outer, promo: assets/appstore/promo/promo-duo-outer.json}
+  duo-inner: {simulator: "ASC Duo", udid: ..., size: [2007, 2853],
+              folder: iphone-duo-inner, promo: assets/appstore/promo/promo-duo-inner.json}
+```
+
+`capture` sets the pose from `size` after each boot: the matching display, then portrait or
+landscape (inner display only). It presses the Closed, Open and Rotate Right buttons of
+Xcode's Device Hub, because neither `simctl` nor `devicectl` can fold a simulator, and checks
+the result with `devicectl`. This needs:
+
+- the Accessibility permission for the terminal (or app) that runs `fshots`;
+- the Duo simulator in Device Hub's sidebar; `capture` opens Device Hub in the background.
+
+List the outer display first: `capture` then keeps the simulator up and unfolds it for the
+inner one, instead of booting twice. The boot is the slow, heavy part.
+
+Do not copy the iPhone promo's `screens.*.crop` as is. The folded display has no top inset
+(its camera and clock sit in a column on the right, left empty by the harness), so crop the
+top at 0 and ignore the `statusbar` warnings of `qa`. Unfolded in portrait, the empty band
+at the top is 246 px: crop 0.086.
+
+If the pose cannot be set, `capture` stops for that device before running the harness and
+says why. Simulator setup: `harness-lessons.md`, "Simulators". Sizes: `apple-sizes.md`.
+
 ## Commands
 
 - `capture`: runs the harness per locale and device, one simulator at a time. It is
@@ -48,6 +81,9 @@ relative to the app root).
   `--shots a,b` redoes single shots. A watchdog kills a silent run, and the remaining
   locales are retried once. A simulator that does not boot within 5 minutes is restarted
   once, then reported. Logs: `build/store_shots/logs/<device>/<code>.log`.
+  - Every capture must match the device's `size`. A locale whose captures differ (wrong
+    simulator, or a foldable in the other pose) fails with the file and both sizes. It gets
+    no marker and no retry.
   - Busy rule: `fshots` always shuts down the simulators it booted, so any booted
     simulator means another run (another session) or a leftover. `capture` exits 3 rather
     than share or shut it down. `--shutdown-others` shuts every booted simulator down;

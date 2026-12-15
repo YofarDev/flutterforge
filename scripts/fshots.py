@@ -21,6 +21,8 @@ Config reference: `store_shots.yaml` at the app root (override with --config).
     devices:                                # capture/render order = this order
       iphone: {simulator: "ASC 6.9", udid: ..., size: [1320, 2868],
                folder: iphone-6.9, promo: assets/appstore/promo/promo.json}
+                              # captures must match size; a foldable gets one entry per
+                              # display, and capture sets the pose its size needs
     locales:                                # store locale -> app code + tier
       en-US: {app: en, tier: R}             # R real UI captured + localized captions
       ru-RU: {app: ru, tier: C}             # C captions only (promo fallback_locale screens)
@@ -580,6 +582,127 @@ def sim_shutdown(udid):
     subprocess.run(["xcrun", "simctl", "shutdown", udid], capture_output=True, text=True)
 
 
+# --------------------------------------------------------------------------- #
+# foldable simulators (iPhone Duo)
+# --------------------------------------------------------------------------- #
+# One simulator, two displays: the pose decides which one an app runs on, and a
+# boot always starts folded. Neither simctl nor devicectl can set the pose, so it
+# goes through the buttons of Xcode's Device Hub; devicectl reads the result.
+
+POSE_TIMEOUT_S = 150
+POSE_SETTLE_S = 6
+POSE_READS = 5          # equal readings, 1 s apart, before a state is trusted
+
+# argv: udid, button. Selects the simulator's row, then presses the button.
+# Prints "ok", or why not yet (the caller tries again).
+DEVICE_HUB_SCRIPT = """
+on run argv
+  set rowId to "TableRow.Device." & (item 1 of argv)
+  set wanted to item 2 of argv
+  tell application "System Events"
+    if not (exists process "DeviceHub") then return "Device Hub is not running"
+    tell process "DeviceHub"
+      if (count of windows) is 0 then return "Device Hub has no window"
+      set g to UI element 1 of UI element 1 of UI element 1 of UI element 1 of window 1
+      set found to false
+      repeat with r in rows of outline 1 of scroll area 1 of group 1 of g
+        try
+          if value of attribute "AXIdentifier" of static text 1 of UI element 1 of r is rowId then
+            if not (selected of r) then
+              set selected of r to true
+              return "selecting the simulator"
+            end if
+            set found to true
+            exit repeat
+          end if
+        end try
+      end repeat
+      if not found then return "the simulator is not in Device Hub's sidebar"
+      repeat with p in groups of g
+        repeat with b in buttons of p
+          if help of b is wanted then
+            perform action "AXPress" of b
+            return "ok"
+          end if
+        end repeat
+      end repeat
+      return "no button " & wanted
+    end tell
+  end tell
+end run
+"""
+
+
+def sim_screens(udid):
+    """([(native size, is primary, is active)], orientation) of the built-in displays, or None."""
+    try:
+        res = subprocess.run(["xcrun", "devicectl", "device", "info", "displays", "--device", udid,
+                              "--json-output", "-"], capture_output=True, text=True, timeout=30)
+        info = json.loads(res.stdout)["result"]
+        screens = [(tuple(int(v) for v in d["nativeSize"]), bool(d.get("primary")), bool(d.get("active")))
+                   for d in info["displays"] if "integrated" in d.get("type", {})]
+        return screens, info["orientation"]["currentDeviceOrientation"]
+    except (subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return None
+
+
+def pose_button(state, size):
+    """Device Hub button that brings the simulator closer to a `size` capture; None when it is there."""
+    screens, orientation = state
+    native, primary, active = next(s for s in screens if sorted(s[0]) == sorted(size))
+    if not active:
+        return "Closed" if primary else "Open"
+    wanted = ("landscapeLeft", "landscapeRight") if size[0] > size[1] else ("portrait",)
+    return None if orientation in wanted else "Rotate Right"
+
+
+def hub_press(udid, button):
+    """Press a Device Hub button for this simulator: "ok" or the reason it did not work."""
+    dev_dir = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True).stdout.strip()
+    subprocess.run(["open", "-g", "-a", str(Path(dev_dir).parent / "Applications/DeviceHub.app")],
+                   capture_output=True, text=True)
+    try:
+        res = subprocess.run(["osascript", "-", udid, button], input=DEVICE_HUB_SCRIPT,
+                             capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "Device Hub did not answer"
+    return res.stdout.strip() or (res.stderr.strip().splitlines() or ["osascript failed"])[-1]
+
+
+def sim_pose(udid, size):
+    """Put a foldable simulator in the pose that captures `size`. None when done, else the problem.
+
+    Does nothing on a single-display simulator. The active display and the
+    orientation flicker for a few seconds after a boot or a fold, hence POSE_READS."""
+    state = sim_screens(udid)
+    if state is None or len(state[0]) < 2:
+        return None
+    if not any(sorted(s[0]) == sorted(size) for s in state[0]):
+        return "no display of %dx%d (it has %s)" % (
+            size[0], size[1], ", ".join("%dx%d" % s[0] for s in state[0]))
+    if size[0] > size[1] and any(s[1] and sorted(s[0]) == sorted(size) for s in state[0]):
+        # devicectl reports the folded device as portrait however it is rotated
+        return "landscape is not supported on the outer display: use a portrait size"
+    reads, last, why = 0, "?", "the display did not settle"
+    deadline = time.time() + POSE_TIMEOUT_S
+    while time.time() < deadline:
+        state = sim_screens(udid)
+        button = pose_button(state, size) if state else "?"
+        reads = reads + 1 if button == last else 1
+        last = button
+        if reads >= POSE_READS and button != "?":
+            if button is None:
+                return None
+            why = hub_press(udid, button)
+            if why == "ok":
+                why = "Device Hub's %s button had no effect" % button
+                reads = 0
+                time.sleep(POSE_SETTLE_S)  # the readings lag a fold or a turn
+        time.sleep(1)
+    return ("pose not set: %s. Allow this terminal under System Settings > Privacy & Security > "
+            "Accessibility, or check Device Hub's Closed/Open and Rotate Right buttons" % why)
+
+
 def _kill_group(proc):
     try:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -636,6 +759,22 @@ def missing_shots(folder, shots):
     return [s for s in shots if find_capture(folder, s) is None]
 
 
+def wrong_size(folder, shots, size):
+    """First capture of `shots` in `folder` whose pixels differ from `size`, as text (or None).
+
+    The harness captures whatever the simulator shows: a wrong simulator, or a
+    foldable one in the other pose, yields a full set at the wrong size."""
+    for s in shots:
+        f = find_capture(folder, s)
+        if f is None:
+            continue
+        with Image.open(f) as im:
+            if im.size != tuple(size):
+                return "%s is %dx%d, expected %dx%d (check the simulator and its pose)" % (
+                    f.name, im.width, im.height, size[0], size[1])
+    return None
+
+
 def marker_path(cfg, code, dev):
     return cfg.capture_dir / code / dev.key / ".done"
 
@@ -667,7 +806,8 @@ def _fmt_time(seconds):
     return "%dm" % (seconds // 60) if seconds >= 60 else "%ds" % seconds
 
 
-def capture_device(ctx, dev, codes, shots, stats):
+def capture_device(ctx, dev, codes, shots, stats, live):
+    """Capture one device. `live`: simulators this run has booted and not shut down yet."""
     cfg, a, out = ctx.cfg, ctx.args, ctx.out
     log_dir = cfg.work_dir / "logs" / dev.key
     unfiltered = not _csv(a.shots)
@@ -678,24 +818,35 @@ def capture_device(ctx, dev, codes, shots, stats):
     done = set(c for c in codes if not a.fresh and unfiltered and marker_valid(cfg, c, dev))
     todo = [c for c in codes if c not in done]
     failures = {}
-    booted_here = bool(todo) and bool(dev.udid)
-    try:
-        if booted_here and sim_boot(dev.udid) is False:
-            ctx.out.err("%s: simulator did not boot within %ds" % (dev.key, BOOT_TIMEOUT_S))
+    if todo and dev.udid:
+        # kept up for this device, unless something else shut it down meanwhile
+        booted = dev.udid in live and dev.udid in [udid for udid, _ in booted_sims()]
+        live.add(dev.udid)  # also when the boot fails: it may be half up
+        if not booted and sim_boot(dev.udid) is False:
+            problem = "simulator did not boot within %ds" % BOOT_TIMEOUT_S
+        else:
+            problem = sim_pose(dev.udid, dev.size)
+        if problem:
+            out.err("%s: %s" % (dev.key, problem))
             stats["total"] += len(codes)
             stats["done"] += len(done)
             return
-        _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered)
-    finally:
-        if booted_here:
-            # only a simulator this run booted is shut down: a booted one could
-            # belong to another session (cmd_capture refuses to start then)
-            sim_shutdown(dev.udid)
+    _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered)
+
+
+def stays_booted(dev, following):
+    """Whether the next device can go on with this one's simulator (a boot is the slow, heavy part).
+
+    Only from a smaller display to a larger one, i.e. unfolding: the folded display
+    cannot tell how it is rotated, and a boot is what puts it back in portrait."""
+    return (following is not None and following.udid == dev.udid
+            and following.size[0] * following.size[1] > dev.size[0] * dev.size[1])
 
 
 def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered):
     cfg, a, out = ctx.cfg, ctx.args, ctx.out
     attempt = 0
+    stuck = set()
     while todo and attempt <= a.retries:
         if attempt > 0:
             stats["retries"] += 1
@@ -713,6 +864,12 @@ def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_d
                 if miss:
                     failures[code] = "missing shots: %s" % ",".join(miss)
                     continue
+                bad = wrong_size(folder, shots, dev.size)
+                if bad:
+                    # a rerun on the same simulator captures the same size: no retry
+                    failures[code] = bad
+                    stuck.add(code)
+                    continue
                 if unfiltered:
                     mp = marker_path(cfg, code, dev)
                     mp.parent.mkdir(parents=True, exist_ok=True)
@@ -723,9 +880,9 @@ def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_d
                 out.info("capture %s/%s done in %ss" % (dev.key, code, splitter.done[code]))
             else:
                 failures[code] = splitter.issues.get(code) or reason or "exit %s without locale-done" % rc
-        todo[:] = [c for c in todo if c not in done]
+        todo[:] = [c for c in todo if c not in done and c not in stuck]
         attempt += 1
-    for code in todo:
+    for code in [c for c in codes if c not in done]:
         per = log_dir / ("%s.log" % code)
         path = per if per.is_file() else log_dir / "_run.log"
         out.err("%s/%s: %s log=%s" % (dev.key, code, failures.get(code, "not run"), path))
@@ -777,6 +934,7 @@ def cmd_capture(ctx):
             return 3
         sim_shutdown(udid)
     stats = {"retries": 0, "done": 0, "total": 0, "shots": 0}
+    live = set()
     old_handlers = {}
 
     def handler(signum, frame):
@@ -786,11 +944,18 @@ def cmd_capture(ctx):
         with contextlib.suppress(ValueError):
             old_handlers[sig] = signal.signal(sig, handler)
     try:
-        for dev in devices:
-            capture_device(ctx, dev, codes, shots, stats)
+        for dev, following in zip(devices, devices[1:] + [None]):
+            capture_device(ctx, dev, codes, shots, stats, live)
+            if dev.udid in live and not stays_booted(dev, following):
+                sim_shutdown(dev.udid)
+                live.discard(dev.udid)
     except Interrupted:
         out.err("interrupted")
     finally:
+        # only simulators this run booted: another one could belong to another
+        # session (and this command refuses to start then)
+        for udid in live:
+            sim_shutdown(udid)
         for sig, h in old_handlers.items():
             signal.signal(sig, h)
     return out.summary(stats["done"] == stats["total"] and out.errors == 0,
