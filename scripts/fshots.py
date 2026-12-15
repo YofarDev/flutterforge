@@ -21,6 +21,7 @@ Config reference: `store_shots.yaml` at the app root (override with --config).
     devices:                                # capture/render order = this order
       iphone: {simulator: "ASC 6.9", udid: ..., size: [1320, 2868],
                folder: iphone-6.9, promo: assets/appstore/promo/promo.json}
+                              # captures must match size; a foldable gets one entry per pose
     locales:                                # store locale -> app code + tier
       en-US: {app: en, tier: R}             # R real UI captured + localized captions
       ru-RU: {app: ru, tier: C}             # C captions only (promo fallback_locale screens)
@@ -636,6 +637,22 @@ def missing_shots(folder, shots):
     return [s for s in shots if find_capture(folder, s) is None]
 
 
+def wrong_size(folder, shots, size):
+    """First capture of `shots` in `folder` whose pixels differ from `size`, as text (or None).
+
+    The harness captures whatever the simulator shows: a wrong simulator, or a
+    foldable one in the other pose, yields a full set at the wrong size."""
+    for s in shots:
+        f = find_capture(folder, s)
+        if f is None:
+            continue
+        with Image.open(f) as im:
+            if im.size != tuple(size):
+                return "%s is %dx%d, expected %dx%d (check the simulator and its pose)" % (
+                    f.name, im.width, im.height, size[0], size[1])
+    return None
+
+
 def marker_path(cfg, code, dev):
     return cfg.capture_dir / code / dev.key / ".done"
 
@@ -696,6 +713,7 @@ def capture_device(ctx, dev, codes, shots, stats):
 def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered):
     cfg, a, out = ctx.cfg, ctx.args, ctx.out
     attempt = 0
+    stuck = set()
     while todo and attempt <= a.retries:
         if attempt > 0:
             stats["retries"] += 1
@@ -713,6 +731,12 @@ def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_d
                 if miss:
                     failures[code] = "missing shots: %s" % ",".join(miss)
                     continue
+                bad = wrong_size(folder, shots, dev.size)
+                if bad:
+                    # a rerun on the same simulator captures the same size: no retry
+                    failures[code] = bad
+                    stuck.add(code)
+                    continue
                 if unfiltered:
                     mp = marker_path(cfg, code, dev)
                     mp.parent.mkdir(parents=True, exist_ok=True)
@@ -723,9 +747,9 @@ def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_d
                 out.info("capture %s/%s done in %ss" % (dev.key, code, splitter.done[code]))
             else:
                 failures[code] = splitter.issues.get(code) or reason or "exit %s without locale-done" % rc
-        todo[:] = [c for c in todo if c not in done]
+        todo[:] = [c for c in todo if c not in done and c not in stuck]
         attempt += 1
-    for code in todo:
+    for code in [c for c in codes if c not in done]:
         per = log_dir / ("%s.log" % code)
         path = per if per.is_file() else log_dir / "_run.log"
         out.err("%s/%s: %s log=%s" % (dev.key, code, failures.get(code, "not run"), path))

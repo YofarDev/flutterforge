@@ -9,6 +9,10 @@ Loaded on demand from `SKILL.md` when building or fixing a capture harness. Fold
   (`simulator:` + `udid:`). Check `apple-sizes.md` for target selection. Existing devices include "ASC 6.9", an iPhone 17 Pro Max (1320×2868), and "ASC 13", an
   iPad Pro 13" (2064×2752). Copy their UDIDs from an existing app's `store_shots.yaml`, or
   find them with `xcrun simctl list devices | grep ASC`; never hard-code them in a skill.
+- iPhone Duo: Xcode 27.1 has an iPhone Duo simulator; Apple calls it the best way to test
+  the full experience. One simulator covers both displays, so configure one device per pose
+  (`fshots.md`, "Foldable devices"). Record here how to switch its pose and whether the
+  pose survives a shutdown and boot once checked.
 - Boot one at a time (`capture` enforces it). Screenshot pixels are 3× points on the
   iPhone and 2× on the iPad.
 

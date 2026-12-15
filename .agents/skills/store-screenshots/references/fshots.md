@@ -41,6 +41,25 @@ copy: {sources: [en-GB, fr-FR]}
 Run `fshots.sh --config docs/play-store/store_shots.yaml copy-check` (device paths are
 relative to the app root).
 
+### Foldable devices (iPhone Duo)
+
+One simulator shows either display, depending on its pose, so give each display its own
+device entry with the same `udid`, its own size, folder and promo (`output.devices` takes a
+`WxH` canvas):
+
+```yaml
+devices:
+  duo-outer: {simulator: "ASC Duo", udid: ..., size: [1398, 2034],
+              folder: iphone-duo-outer, promo: assets/appstore/promo/promo-duo-outer.json}
+  duo-inner: {simulator: "ASC Duo", udid: ..., size: [2007, 2853],
+              folder: iphone-duo-inner, promo: assets/appstore/promo/promo-duo-inner.json}
+```
+
+Capture one pose at a time (`capture --devices duo-outer`, then `--devices duo-inner`). How
+to set the pose from a script, and whether it survives the boot `capture` does, is not yet
+confirmed: check on first use and record it in `harness-lessons.md`. A set captured in the
+wrong pose fails `capture` with its size (see below). Sizes: `apple-sizes.md`.
+
 ## Commands
 
 - `capture`: runs the harness per locale and device, one simulator at a time. It is
@@ -48,6 +67,9 @@ relative to the app root).
   `--shots a,b` redoes single shots. A watchdog kills a silent run, and the remaining
   locales are retried once. A simulator that does not boot within 5 minutes is restarted
   once, then reported. Logs: `build/store_shots/logs/<device>/<code>.log`.
+  - Every capture must match the device's `size`. A locale whose captures differ (wrong
+    simulator, or a foldable in the other pose) fails with the file and both sizes. It gets
+    no marker and no retry.
   - Busy rule: `fshots` always shuts down the simulators it booted, so any booted
     simulator means another run (another session) or a leftover. `capture` exits 3 rather
     than share or shut it down. `--shutdown-others` shuts every booted simulator down;

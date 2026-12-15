@@ -20,6 +20,8 @@ _spec.loader.exec_module(fshots)
 
 SIZE = (40, 80)
 IPAD = (60, 80)
+DUO_OUTER = (40, 58)  # the foldable test device: outer and inner display
+DUO_INNER = (56, 80)
 
 
 # --------------------------------------------------------------------------- fixtures
@@ -75,7 +77,10 @@ def make_app(tmp, locales=None, copy=None, slides=None, devices=("iphone",), cro
         promo_locales = [l for l, d in locales.items() if d["tier"] != "P"]
     devs = {}
     table = {"iphone": ("ASC 6.9", "UDID-PHONE", SIZE, "iphone-6.9"),
-             "ipad": ("ASC 13", "UDID-PAD", IPAD, "ipad-13")}
+             "ipad": ("ASC 13", "UDID-PAD", IPAD, "ipad-13"),
+             # a foldable: one simulator, one entry per pose (outer and inner display)
+             "duo-outer": ("ASC Duo", "UDID-DUO", DUO_OUTER, "iphone-duo-outer"),
+             "duo-inner": ("ASC Duo", "UDID-DUO", DUO_INNER, "iphone-duo-inner")}
     for key in devices:
         sim, udid, size, folder = table[key]
         promo = {"app": {"name": "Demo", "slug": "demo"}, "locales": promo_locales, "fallback_locale": "en-US",
@@ -579,9 +584,15 @@ class FakeSim:
         monkeypatch.setattr(fshots, "sim_shutdown", lambda u: self.calls.append(("down", u)))
 
 
-def fake_flutter(root, fail_once=None, attempts=None):
-    """run_process stand-in: writes captures and protocol lines for the requested locales."""
+DEVICE_SIZES = {"iphone": SIZE, "ipad": IPAD, "duo-outer": DUO_OUTER, "duo-inner": DUO_INNER}
+
+
+def fake_flutter(root, fail_once=None, attempts=None, sizes=None):
+    """run_process stand-in: writes captures and protocol lines for the requested locales.
+
+    Captures take the configured size of the device, or `sizes[device]` (a wrong pose)."""
     state = {"n": 0}
+    sizes = dict(DEVICE_SIZES, **(sizes or {}))
 
     def fake(cmd, cwd, on_line, idle_seconds):
         state["n"] += 1
@@ -595,9 +606,10 @@ def fake_flutter(root, fail_once=None, attempts=None):
             if fail_once == code and state["n"] == 1:
                 on_line("STORE fail a: boom\n")
                 continue
+            size = sizes[defs["DEVICE"]]
             for i, s in enumerate(shots):
-                mkpng(out / code / defs["DEVICE"] / ("%02d_%s.png" % (i + 1, s)), SIZE, seed=i)
-                on_line("STORE shot %02d_%s 40x80\n" % (i + 1, s))
+                mkpng(out / code / defs["DEVICE"] / ("%02d_%s.png" % (i + 1, s)), size, seed=i)
+                on_line("STORE shot %02d_%s %dx%d\n" % (i + 1, s, size[0], size[1]))
             on_line("STORE locale-done %s 3s\n" % code)
         return 0, None
 
@@ -713,6 +725,26 @@ def test_capture_missing_shot_after_done(tmp_path, capsys, monkeypatch):
     code, lines = run(root, capsys, "capture", "--locales", "en-US", "--retries", "0")
     assert code == 1 and any("missing shots: b" in l for l in lines)
     assert not (root / "build/store_shots/captures/en/iphone/.done").exists()
+
+
+def test_capture_wrong_size_is_not_done(tmp_path, capsys, monkeypatch):
+    # a foldable simulator left in the other pose captures a full set at the
+    # other display's size: report it, write no marker, do not retry
+    root = make_app(tmp_path, devices=("duo-outer", "duo-inner"))
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    attempts = []
+    monkeypatch.setattr(fshots, "run_process",
+                        fake_flutter(root, attempts=attempts, sizes={"duo-inner": DUO_OUTER}))
+    code, lines = run(root, capsys, "capture")
+    assert code == 1, lines
+    assert any(l.startswith("ERR capture duo-inner/en: 01_a.png is %dx%d, expected %dx%d" % (DUO_OUTER + DUO_INNER))
+               for l in lines), lines
+    assert "locales=2/4" in summary(lines)
+    assert attempts == ["en,fr", "en,fr"]  # one run per device, no retry of the wrong pose
+    assert sim.calls == [("boot", "UDID-DUO"), ("down", "UDID-DUO")] * 2
+    assert (root / "build/store_shots/captures/en/duo-outer/.done").is_file()
+    assert not (root / "build/store_shots/captures/en/duo-inner/.done").exists()
 
 
 # --------------------------------------------------------------------------- render staging / install
