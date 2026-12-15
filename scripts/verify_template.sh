@@ -128,6 +128,16 @@ else
   exit 1
 fi
 
+# -- 3e. UX audit skill unit tests (mobile-ux-audit scripts; no device needed) --
+step "UX audit skill unit tests (tools/test_mobile_ux_audit.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with pillow \
+       pytest -q -p no:cacheprovider tools/test_mobile_ux_audit.py ); then
+  ok "mobile-ux-audit tests passed"
+else
+  fail "mobile-ux-audit tests failed."
+  exit 1
+fi
+
 # -- 3f. Agent benchmark unit tests (tools/agent_bench/run.py; no agent run) ---
 step "Agent benchmark unit tests (tools/test_agent_bench.py)..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \

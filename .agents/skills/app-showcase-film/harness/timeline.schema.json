@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Capture harness timeline (<cap>/<tag>/wow/<run>/timeline.json)",
+  "type": "object",
+  "required": ["size", "frames", "samples", "events", "audio", "clockStartEpochMs"],
+  "properties": {
+    "size": {"description": "grab size in px (content size × grabPxr)", "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "frames": {"description": "sparse in-app grabs, frames/NNNN.rgba (raw RGBA)", "type": "array",
+               "items": {"type": "object", "required": ["i", "ms"], "properties": {"i": {"type": "integer"}, "ms": {"type": "integer"}}}},
+    "samples": {"description": "app state sampled through the run; `journey` (optional) becomes phase events", "type": "array",
+                "items": {"type": "object", "required": ["ms"], "properties": {"ms": {"type": "number"}}}},
+    "events": {"description": "what happened, on the run clock: typing, send, start (a sentence starts playing), stop, caption, presenceDone, foley {file: repo-relative WAV}, …", "type": "array",
+               "items": {"type": "object", "required": ["ms", "type"], "properties": {"ms": {"type": "number"}, "type": {"type": "string"}}}},
+    "audio": {"description": "spoken sentences in order, one per `start` event", "type": "array",
+              "items": {"type": "object", "required": ["text", "file"], "properties": {
+                "text": {"type": "string"}, "file": {"type": "string", "description": "the dry WAV; a processed copy sits next to it as <stem>_fx.wav"},
+                "voiceEffect": {"type": "string", "description": "none, or the effect applied (then <stem>_fx.wav must exist)"}}}},
+    "clockStartEpochMs": {"description": "wall-clock epoch ms of the run's ms 0", "type": "integer"}
+  }
+}
