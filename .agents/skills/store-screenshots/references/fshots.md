@@ -43,9 +43,9 @@ relative to the app root).
 
 ### Foldable devices (iPhone Duo)
 
-One simulator shows either display, depending on its pose, so give each display its own
-device entry with the same `udid`, its own size, folder and promo (`output.devices` takes a
-`WxH` canvas):
+One simulator has both displays and an app runs on the one its pose shows, so give each
+display its own device entry with the same `udid`, its own size, folder and promo
+(`output.devices` takes a `WxH` canvas):
 
 ```yaml
 devices:
@@ -55,10 +55,24 @@ devices:
               folder: iphone-duo-inner, promo: assets/appstore/promo/promo-duo-inner.json}
 ```
 
-Capture one pose at a time (`capture --devices duo-outer`, then `--devices duo-inner`). How
-to set the pose from a script, and whether it survives the boot `capture` does, is not yet
-confirmed: check on first use and record it in `harness-lessons.md`. A set captured in the
-wrong pose fails `capture` with its size (see below). Sizes: `apple-sizes.md`.
+`capture` sets the pose from `size` after each boot: the matching display, then portrait or
+landscape (inner display only). It presses the Closed, Open and Rotate Right buttons of
+Xcode's Device Hub, because neither `simctl` nor `devicectl` can fold a simulator, and checks
+the result with `devicectl`. This needs:
+
+- the Accessibility permission for the terminal (or app) that runs `fshots`;
+- the Duo simulator in Device Hub's sidebar; `capture` opens Device Hub in the background.
+
+List the outer display first: `capture` then keeps the simulator up and unfolds it for the
+inner one, instead of booting twice. The boot is the slow, heavy part.
+
+Do not copy the iPhone promo's `screens.*.crop` as is. The folded display has no top inset
+(its camera and clock sit in a column on the right, left empty by the harness), so crop the
+top at 0 and ignore the `statusbar` warnings of `qa`. Unfolded in portrait, the empty band
+at the top is 246 px: crop 0.086.
+
+If the pose cannot be set, `capture` stops for that device before running the harness and
+says why. Simulator setup: `harness-lessons.md`, "Simulators". Sizes: `apple-sizes.md`.
 
 ## Commands
 

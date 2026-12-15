@@ -9,10 +9,28 @@ Loaded on demand from `SKILL.md` when building or fixing a capture harness. Fold
   (`simulator:` + `udid:`). Check `apple-sizes.md` for target selection. Existing devices include "ASC 6.9", an iPhone 17 Pro Max (1320×2868), and "ASC 13", an
   iPad Pro 13" (2064×2752). Copy their UDIDs from an existing app's `store_shots.yaml`, or
   find them with `xcrun simctl list devices | grep ASC`; never hard-code them in a skill.
-- iPhone Duo: Xcode 27.1 has an iPhone Duo simulator; Apple calls it the best way to test
-  the full experience. One simulator covers both displays, so configure one device per pose
-  (`fshots.md`, "Foldable devices"). Record here how to switch its pose and whether the
-  pose survives a shutdown and boot once checked.
+- iPhone Duo (checked with Xcode 27.2): device type `iPhone Duo`, iOS 27.1 or later. It has
+  its own runtime, whose identifier ends in `-iPhone19-4`; the plain iOS runtime is refused
+  as "Incompatible device". `xcodebuild -downloadPlatform iOS` installs both (about 12 GB
+  of disk). Create it once:
+  `xcrun simctl create "ASC Duo" "iPhone Duo" <runtime ending in -iPhone19-4>`.
+  - Pose: Closed, Partially Open and Open are buttons in Device Hub, the app that replaces
+    Simulator in Xcode 27. No `simctl` or `devicectl` command sets it. `fshots capture` does
+    it (`fshots.md`, "Foldable devices").
+  - A shutdown loses the pose: every boot starts folded, in portrait.
+  - Unfolded, it starts in landscape (2853×2007). `devicectl device orientation set` reports
+    success but changes nothing; Device Hub's Rotate Right works.
+  - iOS takes about 5 s to switch display, and for a few seconds after a boot the wrong one
+    can read as active. Trust `devicectl device info displays` only once it is stable.
+  - `simctl io screenshot` needs `--display=1` (outer) or `--display=3` (inner). It also
+    captures the display that is off, at the right size: a correct size from `simctl` does
+    not prove the pose.
+  - It is heavy, above all while booting; idle on an M2 Pro it still takes about 65% of a
+    core, plus 15% while Device Hub shows it. Keep it shut down outside captures and do not
+    build or run tests next to it.
+- Never capture in a checkout where an iOS build is running, and the reverse. `flutter test`
+  rewrites `ios/Flutter/Generated.xcconfig` with the harness as its target: a release build
+  that reads it then would ship the harness. `pgrep -fl xcodebuild` before starting.
 - Boot one at a time (`capture` enforces it). Screenshot pixels are 3× points on the
   iPhone and 2× on the iPad.
 
