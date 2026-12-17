@@ -113,10 +113,12 @@ def has_shot(p):
            ["subscriptions", "review", "app-store-screenshot", "view", "--subscription-id", p["id"]])
     try:
         # a purchase without one answers {"data": {"type": "", "id": ""}}, a subscription "not found"
-        return bool((asc(*cmd, "--output", "json").get("data") or {}).get("id"))
+        data = asc(*cmd, "--output", "json").get("data") or {}
+        state = ((data.get("attributes") or {}).get("assetDeliveryState") or {}).get("state", "COMPLETE")
+        return state if data.get("id") else None
     except AscError as exc:
         if re.search(r"not.?found|no .*screenshot|404", str(exc), re.I):
-            return False
+            return None
         raise
 
 
@@ -128,8 +130,12 @@ def cmd_shots(items, folder, apply):
     bad = sent = 0
     for p in items:
         f = files.get(p["product"])
-        if has_shot(p):
+        state = has_shot(p)
+        if state == "COMPLETE":
             print(f"OK   {p['product']}: has a review screenshot")
+        elif state:  # Apple can leave one in UPLOAD_COMPLETE for good
+            bad += 1
+            print(f"WAIT {p['product']}: its screenshot is {state}. Still so after 10 minutes: delete it, send it again")
         elif not f:
             bad += 1
             print(f"MISS {p['product']}: no NN_{p['product']}.png in {folder}")

@@ -67,5 +67,9 @@ def test_review_screenshots(root, capsys, monkeypatch):
     assert sp.main(base) == 1 and "MISS x.credits" in capsys.readouterr().out
     (root / "shots/en/iphone/03_x.credits.png").write_bytes(b"")
     assert sp.main(base) == 0 and not [c for c in calls if "create" in c]
+    stuck = {"data": {"id": "s", "attributes": {"assetDeliveryState": {"state": "UPLOAD_COMPLETE"}}}}
+    with monkeypatch.context() as m:
+        m.setattr(sp, "asc", lambda *a: stuck)
+        assert sp.main(base) == 1 and "WAIT x.monthly" in capsys.readouterr().out
     assert sp.main([*base, "--apply"]) == 0
     assert [c[c.index("create") + 2] for c in calls if "create" in c] == ["2", "3"]

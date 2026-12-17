@@ -37,3 +37,6 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - Trader form submitted for the account, app still "non-trader" → the status is also set per app → App Compliance, and the owner clicks Confirm (legal statement, public contact details).
 - `asc iap review-screenshots view` answers `{"data":{"type":"","id":""}}` when there is none; for a subscription it is an error "not found" → test the id, not the presence of `data`.
 - 174 purchase names created with a custom script → `asc … versions localizations import` does it from a JSON file.
+
+## 2026-12-17 comic_bubble: INVALID_BINARY minutes after submission
+- Build 21 was VALID in TestFlight, then INVALID_BINARY ~20 min after submit → app `PrivacyInfo.xcprivacy` had `NSPrivacyTracking` true with an empty `NSPrivacyTrackingDomains`, invalid per Apple TN3181 (likely cause, Apple's email not read yet) → false and no domains key, or true with at least one domain. The 2026-11-28 ios-readiness lesson and `ios_audit.py` advise "set true" without mentioning domains: do not follow them as is.
