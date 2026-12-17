@@ -7,6 +7,7 @@ description: Take one of the owner's Flutter apps from "iOS-ready" to "approved 
 
 Read first, every run:
 - `LESSONS.md` (this folder) and `../ios-readiness/LESSONS.md`.
+- `references/asc-setup.md` — every App Store Connect setting: who answers, which command.
 - `references/process.md` — the whole pipeline explained (for the owner's learning; keep it current).
 - `../ios-readiness/references/review-rules.md` — rejection rules.
 - In the app repo: `docs/app-store/STATUS.md` (per-app state). Resume from it.
@@ -125,10 +126,14 @@ Drafts for review notes, privacy label and age rating live next to the metadata
 
 ## Phase 5 — declarations (owner confirms each answer)
 
-- **App Privacy**: draft from code + SDKs (AdMob: device ID, advertising data, usage, diagnostics, coarse location; Firebase Analytics; RevenueCat: purchase history, user ID; Firebase Auth: email, name, user ID; photos sent to AI = "photos or videos" linked or not). Entered in ASC web UI (no public API).
+Follow `references/asc-setup.md`: one round of questions for everything below, `asc` before the browser. Run
+`scripts/store_products.py check APP_ID` (the listing only names plans sold on iOS) and attach one review
+screenshot per purchase (`store-screenshots/references/purchase-shots.md`).
+
+- **App Privacy**: draft from code + SDKs (AdMob: device ID, advertising data, usage, diagnostics, coarse location; Firebase Analytics; RevenueCat: purchase history, user ID; Firebase Auth: email, name, user ID; photos sent to AI = "photos or videos" linked or not). Entered from a file with `asc web privacy` (the owner signs in once), Chrome only if they decline.
 - **Age rating** questionnaire (ads, UGC/AI generation, web access…).
 - **App Review Information**: contact, notes (explain AI processing, where data goes, how to reach paywall), demo account if login is required.
-- **Pricing & availability**, EU DSA status per app, opt out of Mac/Vision Pro if not tested.
+- **Pricing & availability**, EU DSA status for the account **and** for the app (the owner clicks Confirm), opt out of Mac/Vision Pro if not tested.
 
 ## Phase 6 — validate + submit
 

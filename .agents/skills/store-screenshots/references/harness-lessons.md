@@ -9,6 +9,9 @@ Loaded on demand from `SKILL.md` when building or fixing a capture harness. Fold
   (`simulator:` + `udid:`). Check `apple-sizes.md` for target selection. Existing devices include "ASC 6.9", an iPhone 17 Pro Max (1320×2868), and "ASC 13", an
   iPad Pro 13" (2064×2752). Copy their UDIDs from an existing app's `store_shots.yaml`, or
   find them with `xcrun simctl list devices | grep ASC`; never hard-code them in a skill.
+- An Xcode update can remove the iOS runtime of a simulator, which then cannot boot ("cannot determine the
+  runtime bundle", 2026-12-17). Recreate it **under the same name**: `capture` falls back to the name when the
+  configured UDID is dead, and prints the command when there is none. Then update the UDIDs when convenient.
 - iPhone Duo (checked with Xcode 27.2): device type `iPhone Duo`, iOS 27.1 or later. It has
   its own runtime, whose identifier ends in `-iPhone19-4`; the plain iOS runtime is refused
   as "Incompatible device". `xcodebuild -downloadPlatform iOS` installs both (about 12 GB

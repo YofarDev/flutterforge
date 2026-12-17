@@ -123,7 +123,9 @@ The template copies `.agents/` (the canonical skill source) and `AGENTS.md` into
 - **mobile-ux-audit** - Hands-on UI/UX audit of the running app (investigates and recommends only).
 - **flutterforge-upgrade** - Upgrades an app generated from an older template version (3-way merge that keeps the app's customizations).
 - **play-store-aso** - Audits and rewrites a Google Play listing (competitors, keywords, copy, limits), then updates Play Console with approval.
-- **store-screenshots** - Localised App Store and Play screenshots and feature graphic from real app captures: the `fshots.sh` harness pipeline, a caption gate, and the bundled Script4Me generator (`scripts/app_store_promo_generator.py`) with its automated QA.
+- **[app-store-featuring](.agents/skills/app-store-featuring/SKILL.md)** - Evaluates editorial opportunities early, prepares a nomination and tracks Apple drafts and submissions with separate approvals.
+- **store-listing** - Audits, prepares or refreshes store listings, including ASO text, screenshots for every device class, graphics, icon, film and landing page. [The inventory](.agents/skills/store-listing/scripts/listing_status.py) checks one source per store with `--pilot` and reports files, creative approvals and publishing permissions separately.
+- **store-screenshots** - Localised App Store and Play screenshots, feature graphic and App Store header / search assets from real app captures: the `fshots.sh` harness pipeline, a caption gate, and the bundled Script4Me generator (`scripts/app_store_promo_generator.py`) with its automated QA.
 - **app-icon** - Designs or redoes the launcher icon: concept, hand-written SVG directions checked on a rendered review sheet (sizes, masks, safe zone, themed icon, peers), then iOS / Android adaptive / Play exports via `flutter_launcher_icons`.
 - **flutter-lowend-perf** - Low-end Android performance: a scripted profile-mode take on a real device (safe install guards), per-screen frame stats, widget-build traces, Rive per-animation cost (census + ablation), and fixes such as resting idle Rive loops and adaptive lite motion.
 

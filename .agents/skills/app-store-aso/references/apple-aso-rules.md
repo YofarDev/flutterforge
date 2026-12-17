@@ -95,10 +95,12 @@ one variable per experiment) are in `../../play-store-aso/references/aso-rules.m
   <https://developer.apple.com/news/?id=ljpl7kyn>, <https://developer.apple.com/app-store/asset-best-practices/>,
   <https://developer.apple.com/help/app-store-connect/reference/app-information/creative-assets-specifications>.
   Apple makes no ranking claim for them. Treat as a conversion/visibility asset, optional.
-- **OBS (practitioners, Oct-Nov 2026; check Apple's specs page before producing)** Header exactly 3840x1646; search result 3:2,
-  1920x1280 to 3840x2560; one universal file 5244x2950; PNG, no transparency; video 5-30 s, muted in search. Safe area is only in
-  Apple's Figma/PSD templates: about 1920x824 centred (~43% of the image). Not allowed: prices/discounts, URLs, awards or Apple badges
-  you did not get, other platforms' logos, anything above a 4+ rating. Reviewed separately from builds (reports: 46-68 h for images,
+- **APPLE (specs page, checked 2026-12-16)** Header 3840x1646 PNG, art safe area 1646x661 at x 1097, y 493. Search result 3:2,
+  1920x1280 to 3840x2560, PNG or JPEG, safe area at the maximum size 2168x1030 at x 836, y 765. Universal 5244x2950 PNG, safe area
+  1402x962 at x 1921, y 660 (above the middle). No transparency. Video 5-30 s at 30 or 60 fps, loops, muted in search. Not allowed:
+  prices/discounts, URLs, copyright symbols, unverifiable claims, awards or Apple badges you did not get, other platforms' logos,
+  anything above a 4+ rating. Made by `store-screenshots` (`references/generator.md`, "App Store creative assets").
+- **OBS (practitioners, Oct-Nov 2026)** Reviewed separately from builds (reports: 46-68 h for images,
   70 h to 5 days for video). Shown only on iOS 27; approved is not placed: assign the asset per language on the version's "header and
   search results" tab. Rollout looked partial by country in Oct 2026. While a PPO test runs, assets cannot be placed on the version,
   and sending an approved asset to PPO re-triggers review. Localized text broke the layout in 3 of 7 languages for one dev.

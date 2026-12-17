@@ -44,6 +44,34 @@ Locale storeLocale(String code) {
 /// First line of an error, for single-line protocol output.
 String _firstLine(Object e) => e.toString().split('\n').first;
 
+/// Set by fshots when it drives an Android emulator (`avd:`), which does not
+/// see the Mac's files: shots are then written on the device and sent there.
+const String _bridge = String.fromEnvironment('FSHOTS_BRIDGE');
+
+/// Without the app's own `HttpOverrides` (a harness often blocks the network).
+class _RealHttp extends HttpOverrides {}
+
+Future<Uint8List> _http(String method, String path, [Uint8List? body]) =>
+    HttpOverrides.runWithHttpOverrides(() async {
+      final HttpClient client = HttpClient();
+      try {
+        final HttpClientRequest request =
+            await client.openUrl(method, Uri.parse('$_bridge$path'));
+        if (body != null) {
+          request.contentLength = body.length;
+          request.add(body);
+        }
+        final HttpClientResponse response = await request.close();
+        if (response.statusCode != HttpStatus.ok) {
+          throw HttpException('capture bridge answered ${response.statusCode}',
+              uri: request.uri);
+        }
+        return await consolidateHttpClientResponseBytes(response);
+      } finally {
+        client.close();
+      }
+    }, _RealHttp());
+
 /// Run settings, read from `--dart-define`s so the shell runner and the test
 /// never disagree. `OUT` is required; the rest have defaults.
 class StoreConfig {
@@ -71,7 +99,7 @@ class StoreConfig {
     const String repo = String.fromEnvironment('REPO');
     if (out.isEmpty) fail('OUT is required (--dart-define=OUT=<dir>)');
     return StoreConfig(
-      out: out,
+      out: _bridge.isEmpty ? out : '${Directory.systemTemp.path}/store_shots',
       locales: locales.isEmpty
           ? defaultLocales
           : locales.split(',').where((String c) => c.isNotEmpty).toList(),
@@ -99,6 +127,12 @@ class StoreConfig {
   /// Whether the storyboard step [id] was requested (no filter: all are).
   bool wanted(String id) => shots.isEmpty || shots.contains(id);
 
+  /// The bytes of a fixture, [path] relative to the checkout (on an emulator,
+  /// only below `integration_test/`).
+  Future<Uint8List> readRepo(String path) => _bridge.isEmpty
+      ? File('$repo/$path').readAsBytes()
+      : _http('GET', '/repo/${Uri.encodeFull(path)}');
+
   /// The (created) output folder of [locale].
   Directory dirFor(String locale) =>
       Directory('$out/$locale/$device')..createSync(recursive: true);
@@ -119,6 +153,8 @@ class StoreKit {
     this.obstructions = const <Finder>[],
     this.forbidden = const <Finder>[],
     this.tapSettle = const Duration(milliseconds: 350),
+    this.calm = const bool.fromEnvironment('STORE_CALM'),
+    this.calmQuiet = const Duration(milliseconds: 250),
   });
 
   /// The widget tester of the running test.
@@ -139,6 +175,13 @@ class StoreKit {
   /// Pause after each tap, to let the tap's animation play.
   final Duration tapSettle;
 
+  /// `--dart-define=STORE_CALM=true` (`defines:` in store_shots.yaml): the
+  /// kit's own pauses end once the app stops asking for frames, see [rest].
+  final bool calm;
+
+  /// How long without a frame counts as calm.
+  final Duration calmQuiet;
+
   /// Where [shot] writes; set per locale by [runLocales].
   Directory? outDir;
 
@@ -149,6 +192,22 @@ class StoreKit {
   Future<void> settle(Duration time) async {
     await tester.pump();
     await Future<void>.delayed(time);
+    await tester.pump();
+  }
+
+  /// A pause for animations, of at most [ceiling]. With [calm] it ends as
+  /// soon as no frame has been asked for [calmQuiet]; an endless animation
+  /// keeps the full [ceiling]. Use [settle] to wait for something that draws
+  /// nothing until it lands (a timer, a fetch with no spinner).
+  Future<void> rest(Duration ceiling) async {
+    if (!calm) return settle(ceiling);
+    await tester.pump();
+    final Stopwatch total = Stopwatch()..start();
+    final Stopwatch still = Stopwatch()..start();
+    while (total.elapsed < ceiling && still.elapsed < calmQuiet) {
+      await Future<void>.delayed(const Duration(milliseconds: 16));
+      if (binding.hasScheduledFrame) still.reset();
+    }
     await tester.pump();
   }
 
@@ -212,7 +271,7 @@ class StoreKit {
     Duration timeout = const Duration(seconds: 20),
   }) async {
     final Stopwatch w = Stopwatch()..start();
-    await settle(const Duration(milliseconds: 400));
+    await rest(const Duration(milliseconds: 400));
     while (true) {
       final String? why = _busyReason();
       if (why == null) break;
@@ -221,7 +280,7 @@ class StoreKit {
       }
       await settle(const Duration(milliseconds: 150));
     }
-    await settle(const Duration(milliseconds: 900));
+    await rest(const Duration(milliseconds: 900));
   }
 
   /// [f] scoped to the topmost bottom sheet. A label can exist both in a sheet
@@ -254,7 +313,7 @@ class StoreKit {
     await tester.pump();
     await Future<void>.delayed(const Duration(milliseconds: 70));
     _send(p.up());
-    await settle(after ?? tapSettle);
+    await rest(after ?? tapSettle);
   }
 
   /// Rects of the floating bars that can swallow a tap (excluding bars that
@@ -328,7 +387,7 @@ class StoreKit {
               .clamp(p.minScrollExtent, p.maxScrollExtent),
         );
       }
-      await settle(const Duration(milliseconds: 500));
+      await rest(const Duration(milliseconds: 500));
     }
     final Element e = f.evaluate().first;
     final RenderBox box = e.renderObject! as RenderBox;
@@ -355,7 +414,7 @@ class StoreKit {
     await tester.pump();
     return () async {
       _send(p.up());
-      await settle(const Duration(milliseconds: 400));
+      await rest(const Duration(milliseconds: 400));
     };
   }
 
@@ -376,7 +435,7 @@ class StoreKit {
     }
     await settle(const Duration(milliseconds: 150));
     _send(g.up());
-    await settle(const Duration(milliseconds: 350));
+    await rest(const Duration(milliseconds: 350));
   }
 
   /// Scrolls [target] into the vertical viewport; [alignment] 0 = top edge.
@@ -387,7 +446,7 @@ class StoreKit {
       alignment: alignment,
       duration: const Duration(milliseconds: 1),
     );
-    await settle(const Duration(milliseconds: 700));
+    await rest(const Duration(milliseconds: 700));
   }
 
   /// Jumps a vertical scroll view back to its top. [scrollableAncestor]
@@ -404,7 +463,7 @@ class StoreKit {
             matching: find.byType(Scrollable),
           );
     tester.state<ScrollableState>(target.first).position.jumpTo(0);
-    await settle(const Duration(milliseconds: 700));
+    await rest(const Duration(milliseconds: 700));
   }
 
   /// The on-screen rect of the first match of [f].
@@ -444,11 +503,20 @@ class StoreKit {
     final int w = image.width;
     final int h = image.height;
     image.dispose();
-    File(
-      '${outDir!.path}/$name.png',
-    ).writeAsBytesSync(data!.buffer.asUint8List());
+    final File file = File('${outDir!.path}/$name.png')
+      ..writeAsBytesSync(data!.buffer.asUint8List());
+    await deliver(file);
     // ignore: avoid_print
     print('STORE shot $name ${w}x$h');
+  }
+
+  /// Puts a file written in [outDir] in the Mac's capture folder; nothing to do
+  /// when the harness wrote it there. [shot] calls it.
+  Future<void> deliver(File file) async {
+    if (_bridge.isEmpty) return;
+    final List<String> parts = file.uri.pathSegments;
+    await _http('PUT', '/out/${parts.skip(parts.length - 3).join('/')}',
+        await file.readAsBytes());
   }
 
   /// Runs one storyboard step, retrying (up to [max] tries) after a failure
@@ -481,20 +549,49 @@ class StoreKit {
   /// Runs [body] once per locale in [config]: announces it, points [outDir]
   /// at the locale's folder, switches the app with [setLocale], and reports
   /// the time taken.
+  ///
+  /// A failing locale prints `STORE fail` and the next one still runs, after
+  /// [recover] (default: close every route above the first). The test fails at
+  /// the end, naming them.
   Future<void> runLocales(
     StoreConfig config, {
     required Future<void> Function(String code) setLocale,
     required Future<void> Function(String code) body,
+    Future<void> Function()? recover,
   }) async {
+    final List<String> failed = <String>[];
     for (final String code in config.locales) {
       final Stopwatch clock = Stopwatch()..start();
       // ignore: avoid_print
       print('STORE locale $code');
       outDir = config.dirFor(code);
-      await setLocale(code);
-      await body(code);
+      try {
+        await setLocale(code);
+        await body(code);
+      } catch (e) {
+        failed.add('$code (${_firstLine(e)})');
+        // ignore: avoid_print
+        print('STORE fail $code: ${_firstLine(e)}');
+        try {
+          await (recover ?? _closeRoutes)();
+        } catch (e) {
+          // ignore: avoid_print
+          print('STORE step recovery failed: ${_firstLine(e)}');
+        }
+        continue;
+      }
       // ignore: avoid_print
       print('STORE locale-done $code ${clock.elapsed.inSeconds}s');
     }
+    if (failed.isNotEmpty) fail('locales failed: ${failed.join('; ')}');
+  }
+
+  Future<void> _closeRoutes() async {
+    final Finder navigators = find.byType(Navigator);
+    if (navigators.evaluate().isEmpty) return;
+    tester
+        .state<NavigatorState>(navigators.first)
+        .popUntil((Route<dynamic> route) => route.isFirst);
+    await settle(const Duration(milliseconds: 500));
   }
 }

@@ -11,10 +11,16 @@ given: real captures, per-locale copy and a theme.
   `ln -s <this skill>/scripts/app_store_promo_generator.py ~/.script4me/scripts/`.
 - Run: `s4m run app_store_promo_generator.py <promo.json> [--param k=v]... --output-dir <dir>`.
   Params: `locales=fr-FR,de-DE`, `slides=hook,cards`, `devices=phone,tablet10`,
-  `output_format=png|jpg`, `skip_feature_graphic=true`, `export=true`, `strict=true`,
-  `keep_html=true`, `browser=chrome|chromium|<path>`.
+  `assets=screenshots,feature,creative` (only these groups), `output_format=png|jpg`, `skip_feature_graphic=true`, `export=true`, `strict=true`,
+  `keep_html=true`, `browser=chrome|chromium|<path>`, `workers=1-4` (browsers rendering at once,
+  default 1; `fshots render` passes up to 4).
+- Re-renders are incremental: a finished image is reused when its document (copy, theme, the
+  files it shows) and this script are unchanged, with the QA issues it had. The cache is
+  `SCRIPT4ME_CACHE_DIR` (`fshots`: `<work_dir>/cache`), else `<output-dir>/.cache`; entries
+  unused for 14 days are dropped, and `SCRIPT4ME_NO_CACHE=1` renders everything.
 - Output: `<output-dir>/app_store_promo_generator/<slug>/<run>/` with
-  `<locale>/<device>/NN_<slide>.png`, `<locale>/feature_graphic.png`, `contact_*.jpg`,
+  `<locale>/<device>/NN_<slide>.png`, `<locale>/feature_graphic.png`,
+  `<locale>/creative_<asset>.png`, `contact_*.jpg`,
   `qa_report.md|json`. The last stdout line is `PROMO_RESULT {json}`. Exit 1 on QA errors
   (or on warnings with `strict`).
 - Renderer: Playwright driving the installed Google Chrome (falls back to Playwright's
@@ -100,7 +106,46 @@ Paths are relative to the config file.
 | `feature_split` | feature graphic, 1024×500 | text on the left, 1–2 tilted phones on the right |
 
 Canvases: `phone` 1080×1920 (default), `phone_landscape` 1920×1080 or `WxH`.
-Use the following dedicated path for Play tablets.
+Play tablets have their own path: "Play tablet sets" below.
+
+## App Store creative assets (header, search results)
+
+Shown on iOS 27 and later. All optional for Apple. Add to the iPhone promo config only (one
+promo per app holds them), then `fshots.sh render` installs them in
+`assets/appstore/<version>/<locale>/creative/`, `qa` checks them and `copy-check` covers their
+copy. With `export=true` they go to `<export_dir>/<locale>/creative/`. `assets=creative`
+renders nothing else.
+
+```json
+"creative_assets": {
+  "header": {"screens": ["quiz", "album"], "copy": "header"},
+  "search": {"screens": ["quiz", "album", "results"], "copy": "search"}
+}
+```
+
+| Asset | Canvas | Art safe area (x, y, w, h) | Default layout |
+|---|---|---|---|
+| `header` | 3840×1646 | 1097, 493, 1646, 661 | `creative_center` |
+| `search` | 3840×2560 | 836, 765, 2168, 1030 | `creative_split` |
+| `universal` (fills both slots) | 5244×2950 | 1921, 660, 1402, 962 (above the middle) | `creative_center` |
+
+Source: [Apple's specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/creative-assets-specifications),
+checked 2026-12-16 and against `asc asset-library specs`. Always written as opaque PNG.
+
+- `creative_center`: text in the safe area, one or two screens beside it in the area Apple may crop.
+- `creative_split`: text left in the safe area, main screen right and centred on it; a second and a
+  third screen on the sides. The main phone is taller than the safe area, so its top and bottom may
+  be cropped: choose a screen whose point is in the middle, or set `params.h` to 1 to fit it whole.
+- `creative_custom`: `layers` only. Layer coordinates are fractions of the **safe area**: below 0
+  or above 1 reaches outside it.
+- Without `copy` the asset has no text. Otherwise write its own short line: the safe area is
+  small and the name and subtitle already stand next to it.
+- `params`: `h`, `side_h`, `x`, `side_x`, `rotate`. Text: `headline_size`, `headline_min`,
+  `sub_size`, `sub_min` in % of the safe area's height, `max_lines`, on the asset or in its `text`;
+  `text_w` and `align` on the asset.
+
+Look at `contact_creative.jpg`: it outlines the safe area. Then check App Store Connect's preview
+tool, the only place that shows the real crops per device.
 
 ## Play tablet sets
 
@@ -121,7 +166,31 @@ Choose the sequence independently of phone slides. Add the following keys to the
 These presets require dedicated files, including on migration from old phone layouts.
 The renderer contains the full capture on a plain theme background without captions,
 device frames or stretching. Portrait canvases are 1080×1920 and 1440×2560 respectively.
-Landscape captures reverse the dimensions. Aim for four to eight screens per device.
+Landscape captures reverse the dimensions. Provide four to eight screens per device.
+
+Use these surfaces: the same shape as the canvas, so nothing is padded, and 600 and 800 dp wide.
+
+| Set | Pixels | Pixel ratio | Android density |
+|---|---|---|---|
+| tablet7 | 1080×1920 | 1.8 | 288 |
+| tablet10 | 1440×2560 | 1.8 | 288 |
+
+Two ways to capture them:
+
+- **Harness on macOS** (no emulator; unrot shot its tablet set this way, with `tool/capture_store.sh`):
+  run `flutter test <harness> -d macos` directly with `--dart-define=DEVICE=tablet7` (or `tablet10`),
+  `OUT`, `LOCALES`. The harness sets the surface from `DEVICE` through `tester.view.physicalSize` and
+  `devicePixelRatio`: start from `_spec` in `unrot/integration_test/store_capture_test.dart` and **add
+  both cases from the table**. An unknown `DEVICE` falls back to the phone there, and the pixel size of
+  tablet7 would not reveal it. Then copy the files to `screens/<locale>/tablet7/<id>.png` and
+  `tablet10/`. Do not put the Play promo in a `store_shots.yaml` device: `fshots render` empties
+  `screens/<locale>/` first. Widgets that adapt to the platform must look like Android: check them.
+- **Android emulator**, for adb-based scripts: boot one tablet AVD on its own port, then
+  `adb -s <serial> shell wm size 1440x2560` and `adb -s <serial> shell wm density 288`.
+  `settings put system user_rotation 1` turns it to landscape. Always pass `-s`: the owner's phone or
+  another session's emulator may be connected. Finish with `wm size reset` and `wm density reset`.
+
+A capture of another shape (a 16:10 tablet) is padded with the theme's background colour.
 Verify responsive layout and reading order in the contact sheets. For a phone preview
 pass `devices=phone` with `slides=`. For tablet-only renders skip the feature graphic.
 See [Google's large-screen guidance](https://support.google.com/googleplay/android-developer/answer/9866151?hl=en).

@@ -4,7 +4,7 @@ Loaded on demand from `SKILL.md`. `fshots` lives in FlutterForge and is not copi
 apps: run `<flutterforge>/scripts/fshots.sh <cmd>` from the app root (`--root DIR` from
 elsewhere, `--config FILE` for another config, `-h` for flags). Each command prints only
 `ERR`/`WARN` lines (`WARN` lines with `-v`; otherwise they are counted) and one final
-`FSHOTS <cmd> ok|fail k=v…` line. Exit codes: 0 ok, 1 problems, 2 config, 3 simulator busy.
+`FSHOTS <cmd> ok|fail k=v…` line. Exit codes: 0 ok, 1 problems, 2 config, 3 simulator or emulator busy.
 
 ## Config: `store_shots.yaml` at the app root
 
@@ -40,6 +40,27 @@ copy: {sources: [en-GB, fr-FR]}
 
 Run `fshots.sh --config docs/play-store/store_shots.yaml copy-check` (device paths are
 relative to the app root).
+
+### Android emulators
+
+A device with `avd: <name>` (no `udid`) is an Android emulator that `capture` owns: it boots it
+headless on port 5554, sets `wm size` to the device's `size` (and `wm density` to `density`,
+optional), captures, resets both and kills it. Consecutive devices with the same `avd` share one
+boot, so one tablet AVD serves the 7" and 10" sets:
+
+```yaml
+devices:
+  tablet10: {avd: Tablet_API36, size: [1600, 2560], folder: tablet10, promo: ...}
+  tablet7:  {avd: Tablet_API36, size: [1200, 1920], density: 320, folder: tablet7, promo: ...}
+```
+
+The emulator does not see the Mac's files. `capture` serves a bridge on the loopback and passes
+`FSHOTS_BRIDGE`; the kit then writes each shot on the device and sends it. The harness reads
+fixtures with `config.readRepo('integration_test/…')` (nothing outside that folder is served),
+and calls `kit.deliver(file)` for any other file it writes in `outDir`. Needs the current kit
+(`fshots.sh kit`) and `ANDROID_HOME` or the default SDK path.
+
+`target: emulator-5554` still means an emulator you booted yourself.
 
 ### Foldable devices (iPhone Duo)
 
@@ -80,18 +101,27 @@ says why. Simulator setup: `harness-lessons.md`, "Simulators". Sizes: `apple-siz
   resumable: a `.done` marker is written per locale and device; `--fresh` ignores them and
   `--shots a,b` redoes single shots. A watchdog kills a silent run, and the remaining
   locales are retried once. A simulator that does not boot within 5 minutes is restarted
-  once, then reported. Logs: `build/store_shots/logs/<device>/<code>.log`.
+  once, then reported. One whose UDID can no longer boot (runtime removed) is replaced by the
+  available simulator of the same name; with none, capture stops and prints the `simctl create` command. Logs: `build/store_shots/logs/<device>/<code>.log`.
   - Every capture must match the device's `size`. A locale whose captures differ (wrong
     simulator, or a foldable in the other pose) fails with the file and both sizes. It gets
     no marker and no retry.
-  - Busy rule: `fshots` always shuts down the simulators it booted, so any booted
-    simulator means another run (another session) or a leftover. `capture` exits 3 rather
-    than share or shut it down. `--shutdown-others` shuts every booted simulator down;
-    see SKILL.md, "Devices", before passing it.
+  - One capture at a time on the machine: a second `capture`, from any project, waits for
+    the device slot (`~/.cache/flutterforge/devices.lock`, freed when its process ends).
+  - Busy rule: `fshots` always shuts down the devices it booted, so any booted simulator,
+    or an emulator no selected device names as its `target`, means another run (another
+    session) or a leftover. `capture` exits 3 rather than share or shut it down.
+    `--shutdown-others` shuts all of them down; see SKILL.md, "Devices", before passing it.
   - A device with `target: macos` (no `udid`) runs the harness on the desktop with an
     emulated phone surface; no simulator is touched.
-- `render`: stages the captures and runs the generator for R and C locales. After generator QA succeeds it installs
-  `assets/appstore/<version>/<locale>/<folder>/NN-<slide>.png`.
+- `render`: stages the captures and runs the generator for R and C locales, with up to 4
+  browsers (`--workers`), redrawing only what changed since the last render. It installs
+  `assets/appstore/<version>/<locale>/<folder>/NN-<slide>.png` for every locale without a QA
+  error; the others keep their previous set and are named in `not_installed=`.
+  - `--assets creative` (or `screenshots`) renders and installs only that group.
+  - `--slides a,b` is a preview: nothing is installed; open the images beside `report=`.
+  The promo's `creative_assets` go to `<version>/<locale>/creative/<asset>.png`. `diff` and
+  `sheet` leave them out: look at `contact_creative.jpg` in the generator run.
 - `copy-parents`: fills the P locales.
 - `qa`: size, alpha, blank frames, shot count, missing locales, the status-bar band.
 - `accept` / `diff` / `sheet`: perceptual diff against the accepted baseline
@@ -119,6 +149,10 @@ The generic driver an app's harness builds on:
 - `storeLocale(code)` for app codes: never `Locale('zh_Hant')`;
 - a clean-screen check (no dialog, sheet, broken_image or error_outline);
 - scroll-into-view before a tap, so taps don't land on a floating nav;
+- a failing locale does not stop the next ones; the test fails at the end and `capture`
+  retries only the failed locales;
+- `STORE_CALM` (opt-in, `defines: {STORE_CALM: "true"}`): the kit's pauses end when the app
+  stops drawing instead of lasting their full time;
 - the `STORE …` protocol lines that `capture` parses.
 
 An app's own harness is only its storyboard plus its fake world.
@@ -126,6 +160,11 @@ An app's own harness is only its storyboard plus its fake world.
 ## Tests (in FlutterForge)
 
 `uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' --with fonttools pytest -q tools/test_fshots.py`
+
+## Render time (2026-12-17, la_cabine, 4 locales, 28 images)
+
+Sequential 45 s, 4 workers 25 s, unchanged re-render 10 s. Images are within 1/255 of a
+sequential render, which is also how two sequential renders compare.
 
 ## Measured cost (2026-11-29, comic_bubble + la_cabine migration)
 

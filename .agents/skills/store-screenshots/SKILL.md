@@ -1,6 +1,6 @@
 ---
 name: store-screenshots
-description: Create or refresh localised App Store and Google Play screenshots and the Play feature graphic for one of the owner's apps from REAL app captures - storyboard, simulator or device captures through an integration-test harness (`fshots.sh`), per-app theme, per-locale captions with a blocking caption gate, headless-Chrome typesetting (`app_store_promo_generator.py`), automated QA, contact sheets, export, then (with approval) upload. Use for "App Store screenshots", "Play Store screenshots", "store screenshots", "feature graphic", "refresh the screenshots for the new version", "simulator captures", "screenshot harness", "localise / translate the screenshot captions", "redo the listing visuals". Not for listing text or keywords (play-store-aso, app-store-aso), in-app strings (app-localization), the app icon (app-icon) or preview videos.
+description: Create or refresh localised App Store and Google Play screenshots (phone, tablets, iPad), the Play feature graphic and the App Store header and search results assets for one of the owner's apps from REAL app captures - storyboard, simulator or device captures through an integration-test harness (`fshots.sh`), per-app theme, per-locale captions with a blocking caption gate, headless-Chrome typesetting (`app_store_promo_generator.py`), automated QA, contact sheets, export, then (with approval) upload. Use for "App Store screenshots", "Play Store screenshots", "store screenshots", "tablet screenshots", "feature graphic", "product page header", "search results asset", "refresh the screenshots for the new version", "simulator captures", "screenshot harness", "localise / translate the screenshot captions", "redo the listing visuals". Not for listing text or keywords (play-store-aso, app-store-aso), in-app strings (app-localization), the app icon (app-icon), preview videos, or a whole listing (store-listing).
 ---
 
 # Store screenshots (real UI, automated, localised)
@@ -10,6 +10,20 @@ captions and composes captures, with one visual identity (theme) per app.
 
 `<flutterforge>` is the FlutterForge template checkout (the folder holding
 `scripts/fshots.sh`); in the template repository itself it is `.`.
+
+## Scope: every device class by default
+
+"Screenshots" means all of these, unless the owner asked for less. Say the list before
+starting, and never drop one silently:
+
+- **Play:** phone, **tablet7, tablet10**, feature graphic.
+- **App Store:** iPhone 6.9", **iPad 13" when `TARGETED_DEVICE_FAMILY` includes 2**, and for a
+  new or changed look the header and search results asset (`creative_assets`). iPhone Duo is
+  optional, and required from April 2027 for apps built with the iOS 27.1 SDK or later.
+
+Capture the source locale on every class first, so a tablet problem shows up before the
+translations. `uv run ../store-listing/scripts/listing_status.py --root <app>` (path from this
+skill's folder) lists what is missing per locale: run it before calling the work done.
 
 ## Pick your path
 
@@ -33,12 +47,14 @@ References, read only when the step needs them:
   layouts and canvases.
 - `references/harness-lessons.md`: simulators, fake world, flaky steps, generator traps.
 - `kit/README.md`: the Dart harness kit.
+- `references/purchase-shots.md`: App Review screenshots of the in-app purchases (not store images).
 
 ## Devices: rules that protect other work
 
 - **Simulators:** only dedicated ASC simulators named in `store_shots.yaml` and selected
-  with `references/apple-sizes.md`, one booted at a time. `capture` exits 3 when any simulator
-  is booted, because that usually means another session is capturing. Never pass
+  with `references/apple-sizes.md`, one booted at a time (Android emulators included: `avd:`,
+  see `fshots.md`). A second `capture` waits for the device slot; it exits 3 when a device is
+  already booted, because that usually means another session is capturing. Never pass
   `--shutdown-others` on your own: first check that no other session is running a capture
   (`xcrun simctl list devices booted`, the other sessions in this app), and ask the owner
   when you can't tell. It shuts down every booted simulator, someone else's run included.
@@ -96,8 +112,10 @@ References, read only when the step needs them:
    - Play path: `s4m run …` (`references/generator.md`), then `qa_report.md`,
      `contact_<locale>_phone.jpg`, `contact_all_phone.jpg` and a few full-size images,
      including the longest languages (de, ru, fr) and CJK (zh, ko). Fix the copy or theme
-     and preview changes with `slides=`/`locales=`. Inspect `contact_feature_graphics.jpg` and tablet sheets too.
-6. **Show the owner** the contact sheets (or `sheet.jpg`) before anything is uploaded.
+     and preview changes with `slides=`/`locales=`. Inspect `contact_feature_graphics.jpg`,
+     `contact_creative.jpg` and the tablet sheets too.
+6. **Show the owner** the source-locale sheets, all device classes, before translating, and the
+   complete sheets before anything is uploaded.
 7. **Export** complete sets only. Remove `slides=` before using `export=true`. A locale
    or device filter can narrow which full sets go to `export_dir`. QA errors block export,
    as do warnings in strict mode. Verify the final count and order. The App Store path
@@ -105,6 +123,8 @@ References, read only when the step needs them:
 8. **Upload, only with explicit approval.**
    - App Store: hand over to `app-store-release` (screenshots step). Upload the tier-P
      locales' copied sets too: an empty slot shows the primary language's screenshots.
+     The `creative/` files go through the Asset Library instead
+     (`asc-metadata-sync/references/asset-library.md`).
    - Play: `<flutterforge>/scripts/fplay.sh` (see `play-store-aso`'s
      `references/publishing.md`): `check -v`, `diff --images-only`, then inspect Publishing overview. Only after
      checking pending changes and scope, `push --images-only --pending-checked` saves selected
@@ -193,6 +213,9 @@ It warns on:
   (headline ≥ 3:1, sub ≥ 4.5:1).
 - Feature graphic: with a promo video, Play draws a play button in the centre, so keep
   text out of the middle (QA warns).
+- App Store header and search asset: the message stays inside Apple's art safe area (QA blocks
+  text outside it). Header = one idea and a mood. Search = the interface, obvious at a glance.
+  No price, URL, © or other platform's name (QA warns).
 - Decoration supports the brand; it never fills space for its own sake.
 - Never show the same main screen twice in a row, even with different layouts (QA warns).
   For a mechanic, enlarge the part that explains it: `custom` with several `zoom` layers
@@ -204,8 +227,9 @@ It warns on:
   dark frames from the background. Sub lines: `text.sub_size` ≥ 4 and a light `muted`.
 - QA warns when the largest product UI covers less than 18% of the image.
 - For Play tablets use the dedicated native capture sequence in `references/generator.md`.
-  Show the full tablet interface without extra text. If unavailable, leave that device out
-  and check the approved upload folders for older sets before running `fplay`.
+  Show the full tablet interface without extra text. If a tablet capture fails, report it and
+  ask the owner: only they can leave a device out. Then check the approved upload folders for
+  older sets before running `fplay`.
 
 ## QA, and what it can't do
 

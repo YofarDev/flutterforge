@@ -7,6 +7,8 @@ import importlib.util
 import json
 import random
 import shutil
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -123,6 +125,13 @@ def edit_cfg(root, fn):
     d = yaml.safe_load(p.read_text())
     fn(d)
     p.write_text(yaml.safe_dump(d, sort_keys=False))
+
+
+@pytest.fixture(autouse=True)
+def own_device_slot(tmp_path, monkeypatch):
+    """Tests never wait on a real capture, nor look at the machine's emulators."""
+    monkeypatch.setenv("FSHOTS_LOCK_DIR", str(tmp_path / "slot"))
+    monkeypatch.setattr(fshots, "running_emulators", lambda: [])
 
 
 # --------------------------------------------------------------------------- config
@@ -580,6 +589,7 @@ class FakeSim:
 
     def install(self, monkeypatch):
         monkeypatch.setattr(fshots, "booted_sims", lambda: list(self.booted))
+        monkeypatch.setattr(fshots, "available_sims", lambda: None)  # every configured udid is fine
         monkeypatch.setattr(fshots, "sim_boot", self.boot)
         monkeypatch.setattr(fshots, "sim_shutdown", self.shutdown)
         monkeypatch.setattr(fshots, "sim_pose", lambda u, size: None)
@@ -685,6 +695,34 @@ def test_capture_booted_asc_sim_is_someone_elses(tmp_path, capsys, monkeypatch):
     assert sim.calls == []
 
 
+@pytest.mark.parametrize("sims, used", [
+    ([("UDID-PHONE", "ASC 6.9"), ("X", "ASC 6.9")], "UDID-PHONE"),  # the configured one can boot
+    ([("NEW", "ASC 6.9"), ("X", "Other")], "NEW"),  # its runtime is gone, recreated by name
+    ([("X", "Other")], None), ([("A", "ASC 6.9"), ("B", "ASC 6.9")], None)])
+def test_capture_replaces_a_dead_simulator_by_name(tmp_path, capsys, monkeypatch, sims, used):
+    root = make_app(tmp_path)
+    sim = FakeSim()
+    sim.install(monkeypatch)
+    monkeypatch.setattr(fshots, "available_sims", lambda: sims)
+    cmds, fake = [], fake_flutter(root)
+    monkeypatch.setattr(fshots, "run_process", lambda cmd, *a, **k: cmds.append(cmd) or fake(cmd, *a, **k))
+    code, lines = run(root, capsys, "capture")
+    if used:
+        assert code == 0 and ("boot", used) in sim.calls and all(used in c for c in cmds)
+    else:
+        assert code == 1 and sim.calls == [] and cmds == []
+        assert any("simctl create" in l or "set its udid" in l for l in lines)
+
+
+def test_sim_boot_reports_a_refusal(monkeypatch):
+    codes = {"boot": 0, "bootstatus": 2}
+    monkeypatch.setattr(fshots.subprocess, "run",
+                        lambda cmd, **kw: fshots.subprocess.CompletedProcess(cmd, codes[cmd[2]], "", ""))
+    assert fshots.sim_boot("U") is False
+    codes.update(boot=149, bootstatus=0)  # already booted
+    assert fshots.sim_boot("U") is True
+
+
 def test_capture_all_done_touches_no_simulator(tmp_path, capsys, monkeypatch):
     root = make_app(tmp_path)
     sim = FakeSim()
@@ -784,7 +822,7 @@ def test_render_command_with_fake_generator(tmp_path, capsys, monkeypatch):
     fill_captures(root, codes=("en", "fr"))
     calls = []
 
-    def fake_gen(engine, promo_path, locales, out_dir, log_path):
+    def fake_gen(engine, promo_path, locales, out_dir, log_path, params=None, cache_dir=None):
         calls.append(list(locales))
         run_dir = Path(out_dir) / "app_store_promo_generator/demo/20260101_000000"
         for loc in locales:
@@ -807,7 +845,7 @@ def test_render_command_with_fake_generator(tmp_path, capsys, monkeypatch):
     assert (root / "promo/screens-iphone/en-US/a.png").is_file()
 
     # a real QA error is reported and fails the run
-    def bad_gen(engine, promo_path, locales, out_dir, log_path):
+    def bad_gen(engine, promo_path, locales, out_dir, log_path, params=None, cache_dir=None):
         run_dir = fake_gen(engine, promo_path, locales, out_dir, log_path)
         (run_dir / "qa_report.json").write_text(json.dumps({"issues": [
             {"level": "error", "locale": "de-DE", "slide": "b", "message": "text overflow"}]}))
@@ -816,6 +854,51 @@ def test_render_command_with_fake_generator(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(fshots, "run_generator", bad_gen)
     code, lines = run(root, capsys, "render", "--locales", "fr-FR")
     assert code == 1 and "ERR render iphone de-DE b text overflow" in lines
+
+
+def render_fake(monkeypatch, errors=(), seen=None):
+    def gen(engine, promo_path, locales, out_dir, log_path, params=None, cache_dir=None):
+        if seen is not None:
+            seen.append((params, cache_dir))
+        run_dir = Path(out_dir) / "demo/20260101_000000"
+        for loc in locales:
+            mkpng(run_dir / loc / "phone" / "01_a.png")
+            mkpng(run_dir / loc / "phone" / "02_b.png")
+        (run_dir / "qa_report.json").write_text(json.dumps({"issues": [
+            {"level": "error", "locale": loc, "slide": "a", "message": "text overflow"} for loc in errors]}))
+        return run_dir
+
+    monkeypatch.setattr(fshots, "run_generator", gen)
+
+
+def test_render_installs_the_locales_without_errors(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    fill_captures(root, codes=("en", "fr"))
+    render_fake(monkeypatch, errors=("fr-FR",))
+    code, lines = run(root, capsys, "render")
+    base = root / "assets/appstore/1.0.0"
+    assert code == 1 and "not_installed=fr-FR" in summary(lines) and "images=4" in summary(lines)
+    assert (base / "en-US/iphone-6.9/01-a.png").is_file() and not (base / "fr-FR").exists()
+    render_fake(monkeypatch, errors=("*",))  # names no locale: nothing is installed
+    code, lines = run(root, capsys, "render")
+    assert code == 1 and "images=0" in summary(lines)
+
+
+def test_render_slides_is_a_preview_and_passes_parameters(tmp_path, capsys, monkeypatch):
+    root = make_app(tmp_path)
+    fill_captures(root, codes=("en", "fr"))
+    seen = []
+    render_fake(monkeypatch, seen=seen)
+    code, lines = run(root, capsys, "render", "--slides", "a", "--workers", "2")
+    assert code == 0 and "preview=not-installed" in summary(lines), lines
+    assert not (root / "assets/appstore/1.0.0").exists()
+    params, cache_dir = seen[0]
+    assert params == {"assets": "screenshots", "slides": "a", "workers": 2}
+    assert cache_dir == fshots.Cfg(root, root / "store_shots.yaml").work_dir / "cache"
+    code, lines = run(root, capsys, "render", "--assets", "feature")
+    assert code == 1 and any("unknown --assets feature" in x for x in lines)
+    code, lines = run(root, capsys, "render", "--assets", "creative")
+    assert code == 1 and any("creative_assets" in x for x in lines)
 
 
 def test_qa_issues_ignores_aspect_ratio(tmp_path):
@@ -832,6 +915,11 @@ def test_generator_cmd_engines(monkeypatch, tmp_path):
     assert cmd[:3] == ["s4m", "run", "gen.py"] and "locales=en-US,fr-FR" in cmd and env == {}
     cmd, env = fshots.generator_cmd("uv", "p.json", ["en-US"], "/o")
     assert cmd[0] == "uv" and "--locales" in cmd and env == {"SCRIPT4ME_OUTPUT_DIR": "/o"}
+    params = {"assets": "creative", "slides": "", "workers": 4}
+    cmd, _ = fshots.generator_cmd("s4m", "p.json", ["en-US"], "/o", params)
+    assert "assets=creative" in cmd and "workers=4" in cmd and "slides=" not in cmd
+    cmd, _ = fshots.generator_cmd("uv", "p.json", ["en-US"], "/o", params)
+    assert cmd[cmd.index("--assets") + 1] == "creative" and "--slides" not in cmd
 
 
 def test_status(tmp_path, capsys):
@@ -1105,3 +1193,152 @@ def test_feature_copy_required_and_checked(tmp_path, capsys, fonts, key):
     assert run(root, capsys, "copy-check")[0] == 1
     write_copy(root, "fr-FR", {**FR_OK, key: {"headline": "10 niveaux"}})
     assert run(root, capsys, "copy-check")[0] == 0
+
+
+def test_creative_assets_installed_checked_and_copied(tmp_path, capsys):
+    root = make_app(tmp_path)
+    path = root / "promo/iphone.json"
+    data = json.loads(path.read_text())
+    data["creative_assets"] = {"header": {"screens": ["a"], "copy": "header"}}
+    path.write_text(json.dumps(data))
+    cfg = fshots.Cfg(root, root / "store_shots.yaml")
+    dev = cfg.devices["iphone"]
+    run_dir = tmp_path / "run"
+    for shot in ("01_a", "02_b"):
+        mkpng(run_dir / "en-US/phone" / (shot + ".png"))
+    out = fshots.Out("render")
+    fshots.install_renders(cfg, dev, run_dir, ["en-US"], out)
+    assert out.errors == 1  # header not rendered
+    mkpng(run_dir / "en-US/creative_header.png", (3840, 1646))
+    assert fshots.install_renders(cfg, dev, run_dir, ["en-US"], fshots.Out("render")) == 3
+    assert fshots.install_renders(cfg, dev, run_dir, ["en-US"], fshots.Out("render"), ["creative"]) == 1
+    code, lines = run(root, capsys, "qa", "--no-captures", "--locales", "en-US")
+    assert code == 0, lines
+    run(root, capsys, "copy-parents", "--devices", "iphone")
+    parent = next(k for k, v in cfg.locales.items() if v.get("parent") == "en-US")
+    assert (root / "assets/appstore/1.0.0" / parent / "creative/header.png").is_file()
+    (root / "assets/appstore/1.0.0/en-US/creative/header.png").unlink()
+    code, lines = run(root, capsys, "qa", "--no-captures", "--locales", "en-US")
+    assert code == 1 and any("creative/header.png" in x for x in lines)
+    (root / "promo/copy").mkdir(exist_ok=True)
+    entry = {"headline": "Hello"}
+    for loc in ("en-US", "fr-FR", "ru-RU"):
+        (root / "promo/copy" / (loc + ".json")).write_text(json.dumps({"a": entry, "b": entry}))
+    code, lines = run(root, capsys, "copy-check")
+    assert code == 1 and any("fr-FR header: slide missing" in x for x in lines)
+
+
+# --------------------------------------------------------------------------- android
+
+class FakeEmulator:
+    log = []
+    problem = None
+
+    def __init__(self, avd, log_path):
+        self.avd = avd
+
+    def boot(self):
+        self.log.append(("boot", self.avd))
+        return self.problem
+
+    def shape(self, size, density=None):
+        self.log.append(("shape", tuple(size), density))
+
+    def stop(self):
+        self.log.append(("stop", self.avd))
+
+
+def android_app(tmp_path, monkeypatch):
+    root = make_app(tmp_path, devices=("iphone", "ipad"))
+
+    def to_avd(d):
+        for key, dev in d["devices"].items():
+            dev.pop("udid")
+            dev.pop("simulator")
+            dev["avd"] = "Tablet"
+        d["devices"]["ipad"]["density"] = 320
+
+    edit_cfg(root, to_avd)
+    FakeEmulator.log, FakeEmulator.problem = [], None
+    monkeypatch.setattr(fshots, "Emulator", FakeEmulator)
+    monkeypatch.setattr(fshots, "booted_sims", lambda: [])
+    return root
+
+
+def test_capture_on_an_emulator_boots_once_and_reshapes(tmp_path, capsys, monkeypatch):
+    root = android_app(tmp_path, monkeypatch)
+    cmds = []
+
+    def flutter(cmd, cwd, on_line, idle_seconds):
+        cmds.append(cmd)
+        defines = dict(a[len("--dart-define="):].split("=", 1) for a in cmd if a.startswith("--dart-define="))
+        size = SIZE if defines["DEVICE"] == "iphone" else IPAD
+        for code in defines["LOCALES"].split(","):
+            on_line("STORE locale %s" % code)
+            for i, shot in enumerate(("a", "b")):
+                mkpng(Path(defines["OUT"]) / code / defines["DEVICE"] / ("0%d_%s.png" % (i + 1, shot)), size)
+            on_line("STORE locale-done %s 1s" % code)
+        return 0, None
+
+    monkeypatch.setattr(fshots, "run_process", flutter)
+    code, lines = run(root, capsys, "capture")
+    assert code == 0, lines
+    assert FakeEmulator.log == [("boot", "Tablet"), ("shape", SIZE, None), ("shape", IPAD, 320), ("stop", "Tablet")]
+    assert cmds[0][cmds[0].index("-d") + 1] == "emulator-5554"
+    assert any(a.startswith("--dart-define=FSHOTS_BRIDGE=http://10.0.2.2:") for a in cmds[0])
+
+
+def test_capture_refuses_a_stranger_emulator(tmp_path, capsys, monkeypatch):
+    root = android_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(fshots, "running_emulators", lambda: ["emulator-5554"])
+    code, lines = run(root, capsys, "capture")
+    assert code == 3 and any("busy: emulator-5554" in x for x in lines), lines
+    assert FakeEmulator.log == []
+
+
+def test_bridge_writes_shots_and_reads_fixtures_only(tmp_path):
+    root = tmp_path / "app"
+    (root / "integration_test/fixtures").mkdir(parents=True)
+    (root / "integration_test/fixtures/a b.txt").write_bytes(b"demo")
+    (root / ".env").write_bytes(b"secret")
+    server = fshots.start_bridge(root, tmp_path / "captures")
+    base = "http://127.0.0.1:%d" % server.server_port
+
+    def call(path, data=None):
+        req = urllib.request.Request(base + path, data=data, method="PUT" if data is not None else "GET")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as res:
+                return res.status, res.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, b""
+
+    try:
+        assert call("/out/en/phone/01_a.png", b"png") == (200, b"")
+        assert (tmp_path / "captures/en/phone/01_a.png").read_bytes() == b"png"
+        assert call("/out/en/../01_a.png", b"x")[0] == 403
+        assert call("/out/en/phone/..%2F..%2Fx", b"x")[0] == 403
+        assert call("/repo/integration_test/fixtures/a%20b.txt") == (200, b"demo")
+        assert call("/repo/.env")[0] == 404
+        assert call("/repo/integration_test/../.env")[0] == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_device_slot_is_exclusive(tmp_path):
+    import fcntl
+
+    with fshots.device_slot("app capture"):
+        with open(tmp_path / "slot/devices.lock") as other:
+            with pytest.raises(OSError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with open(tmp_path / "slot/devices.lock") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_capture_boot_failure_is_not_reused_by_the_next_device(tmp_path, capsys, monkeypatch):
+    root = android_app(tmp_path, monkeypatch)
+    FakeEmulator.problem = "emulator Tablet did not boot"
+    code, lines = run(root, capsys, "capture")
+    assert code == 1 and sum("did not boot" in x for x in lines) == 2, lines
+    assert FakeEmulator.log == [("boot", "Tablet"), ("stop", "Tablet")] * 2

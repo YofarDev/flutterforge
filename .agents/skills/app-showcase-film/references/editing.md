@@ -36,7 +36,7 @@ voice against the action, and trim dead time. Scrub every layout warning at its 
 contrast over motion, occlusion and clipping at full resolution, including in-app text and short overlays
 between samples. Keep intentional exceptions with their timecodes in PLAN.md.
 
-## Edit rules (UNTESTED on a film)
+## Edit rules (held on la-cabine, one film)
 
 Pacing:
 - Text stays on screen at least 1.5 s + one second per 15 characters (spaces not counted; CJK: per 4.5);
@@ -80,7 +80,7 @@ The composed score is the default (`music/compose.py`, style from film.json: `st
 for a Korean-themed app). Also write a Suno-style prompt matching `music/sections.json` into
 `film/README.md` so the owner can drop in a track (`"musicStyle": "dropin"`, `music/score.wav`); never
 wait on one. A drop-in is checked against the edit's grid before the render (`pipeline/beatgrid.py`:
-tempo within 0.2 %, a beat at t = 0; tested on synthetic clicks only, UNTESTED on a film): set `bpm`
+tempo within 0.2 %, a beat at t = 0; held on la-cabine): set `bpm`
 (decimals allowed) in film.json from what it prints, or `"beatCheck": false` for music with no beat.
 
 ## Editable timeline (optional, UNTESTED)

@@ -1,0 +1,4 @@
+interface:
+  display_name: "App Store Featuring"
+  short_description: "Evaluate and draft Apple editorial nominations"
+  default_prompt: "Use $app-store-featuring to assess this release and prepare a local nomination if it has a compelling story."

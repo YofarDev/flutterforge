@@ -5,9 +5,9 @@ Screenshot-harness lessons up to 2026-11-28 are folded into `store-screenshots/r
 One dated line per lesson: symptom → cause → fix. Newest last. Read before every run.
 
 - 2026-11-28 setup: `asc` CLI sends telemetry by default → run `asc telemetry disable` once after install.
-- 2026-11-28 setup: App record creation and App Privacy label have no public API → browser (owner signs in) or manual in ASC.
+- 2026-11-28 setup: App record creation and App Privacy label have no public API → browser (owner signs in) or manual in ASC. Corrected 2026-12-17: `asc web` does both with the owner's Apple session, see `references/asc-setup.md`.
 - 2026-11-28 la_cabine review: Apple token revoke needs Firebase Apple provider "OAuth code flow" config (Team ID, Key ID, .p8) → add in Phase 1 after enrollment; code must not block deletion when revoke fails after a successful reauth.
-- 2026-11-28 screenshots: dedicated sims exist — "ASC 6.9" iPhone 17 Pro Max 7544B70D-A342-4A25-8456-E3D8EFFF7EA1 (1320x2868) and "ASC 13" iPad Pro 13" 45D6DD03-03B7-4C5A-8176-4BD1A9912DB1 (2064x2752); one booted at a time.
+- 2026-11-28 screenshots: dedicated sims exist — "ASC 6.9" iPhone 17 Pro Max (1320x2868) and "ASC 13" iPad Pro 13" (2064x2752), UDIDs in each `store_shots.yaml`; one booted at a time.
 - 2026-11-28 screenshots: rendered sets are ~130-160 MB per app → gitignored (`assets/appstore/*/`), only `assets/appstore/promo/` (generator config + captions) is committed.
 - 2026-11-28 screenshots: apps with a capture harness (unrot integration test, who_made_this_movie fake-world) give real-UI shots in every locale fast; apps without one (comic_bubble, la_cabine) end with en-only captures for most locales → build a screenshot/demo harness per app.
 - 2026-11-28 screenshots: premium flag set via `defaults write` is reset by RevenueCat at launch → test ads stay visible; crop or add a screenshot mode.
@@ -29,3 +29,11 @@ One dated line per lesson: symptom → cause → fix. Newest last. Read before e
 - full_bleed layout's headline scrim covers the top ~42%: use ui_card or crop when a face sits at the top of the image.
 - Caption claim check found "in seconds" unsupported (queue-based generation) — same claim lived in the listing description/promo text: grep metadata too whenever a caption claim is dropped.
 - BSD `sed -i` without `''` silently does nothing useful on macOS: use python or `sed -i ''`.
+
+## 2026-12-17 la_cabine: App Store Connect setup
+- Declarations found one by one after the listing was "complete" → nothing listed them → now extras of `listing_status.py` and `references/asc-setup.md`; ask the owner once.
+- Privacy label filled by clicking, 23 browser rounds → `asc web privacy` was only in a vendored skill → use it first (not yet tried on an app).
+- Weekly plan advertised in 30 descriptions and on the support page but not sold on iOS → text copied from Play → `scripts/store_products.py check`.
+- Trader form submitted for the account, app still "non-trader" → the status is also set per app → App Compliance, and the owner clicks Confirm (legal statement, public contact details).
+- `asc iap review-screenshots view` answers `{"data":{"type":"","id":""}}` when there is none; for a subscription it is an error "not found" → test the id, not the presence of `data`.
+- 174 purchase names created with a custom script → `asc … versions localizations import` does it from a JSON file.

@@ -14,6 +14,14 @@ re-run the command (`cmp` must show them identical).
 `OUT` (required), `LOCALES` (comma list of app codes), `SHOTS` (optional filter), `DEVICE` (default
 `iphone`), `REPO` (optional). Shots go to `$OUT/<locale>/<DEVICE>/<name>.png`.
 
+`STORE_CALM=true` (optional): `tap`, `drag`, `scrollTo`, `waitForIdle` and `rest` stop waiting
+once no frame has been asked for 250 ms, their usual duration being the ceiling. `settle` stays a
+fixed wait: keep it for what draws nothing until it lands (a timer, a fetch with no spinner);
+use `rest` for animations. Turn it on, then compare with `fshots.sh diff`.
+
+On an Android emulator `fshots` sets `FSHOTS_BRIDGE`: `OUT` becomes a folder of the device and
+`shot` sends each file to the Mac. Read fixtures with `cfg.readRepo('integration_test/…')`.
+
 ## Protocol (stdout, parsed by the fshots runner; exact formats)
     STORE locale <code>       STORE step <msg>        STORE shot <name> <w>x<h>
     STORE retry <name> <n>/<max>: <first error line>  (n = the upcoming try)
@@ -41,7 +49,8 @@ testWidgets('store shots', (WidgetTester tester) async {
 });
 ```
 `setLocale` turns the app code into a Locale with `storeLocale(c)` (`zh_Hant` carries a
-script). Idle waits on indeterminate progress indicators only; a bar with a `value` is
+script). A locale that throws prints `STORE fail`, then the next one runs after `recover`
+(default: close every route above the first); the test fails at the end. Idle waits on indeterminate progress indicators only; a bar with a `value` is
 content. A desktop harness (`target: macos` in `store_shots.yaml`) works the same way.
 
 `shot` waits for idle and asserts no dialog / sheet / error icon (`clean: false` to allow one).

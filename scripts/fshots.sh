@@ -23,12 +23,14 @@ Commands (each prints only ERR/WARN lines plus one final "FSHOTS <cmd> ok|fail .
 
 Common options: --devices a,b  --locales x,y (store locales)  --shots s,t  -v
   capture: --fresh --shutdown-others --idle-timeout MIN --retries N
-  render:  --captures DIR --engine s4m|uv|auto
+  render:  --captures DIR --engine s4m|uv|auto  --workers N (default: up to 4)
+           --assets screenshots,creative (install only that group)
+           --slides a,b (preview: nothing is installed)
   qa:      --no-captures        diff: --noise-dh N --noise-mad X
   sheet:   --all                kit: --check
 
 Config: store_shots.yaml at the app root. Exit: 0 ok, 1 problems, 2 usage/config,
-3 simulator busy.
+3 simulator or emulator busy.
 USAGE
 }
 

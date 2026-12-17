@@ -18,11 +18,13 @@ real app, captured live, with its own voice and sounds. The bar is the yofardev_
 | Capture: macOS window (`capture/macos.py`) | proven: yofardev_ai, comic_bubble, unrot |
 | Capture: Android real phone (`capture/android.py`, scrcpy) | proven: who-made-this-movie, ridangul |
 | Capture: web app, headless Chrome + HAR fixtures (`capture/web.md`) | proven: smarter-purple-tv |
-| Capture: iOS simulator, Flutter web | UNTESTED |
+| Capture: iOS simulator, Flutter (`capture/ios_sim.py`) | proven: la-cabine |
+| Capture: Flutter web | UNTESTED |
 | Harness: Flutter integration_test, Playwright (web) | proven |
 | Pipeline: sync, run audio, events, score (`storybook`), mix, render, stills, `check_take`, `check_film` | proven |
 | Score style `gayageum` | used once (ridangul); re-judge on the next fitting film |
-| Edit rules, motion toolbox, `readcheck`, `beatgrid` on a real drop-in, outside motion, editable timeline | UNTESTED (`references/editing.md`) |
+| `readcheck`, `beatgrid` on a real drop-in | proven: la-cabine |
+| Edit rules, motion toolbox, outside motion, editable timeline | UNTESTED (`references/editing.md`) |
 
 UNTESTED items are followed like the rest, but Retro (phase 9) must settle each one used: held, changed
 or dropped, and this table updated.
@@ -148,6 +150,12 @@ frames), for
 Show the owner the master, contact sheet and quality report; fix and re-render on feedback (a timecode → the section
 and the run event behind it).
 
+A second language, once the first is approved: a folder `film/<lang>/` with its own film.json (`app`
+`<name>-<lang>`, `lang`, `repoRoot` `../..`, translated `hook` / `endLine`, a locale define in the
+harness) and relative links `video` and `music` to the first film's. Put the captions and their sizes
+per `settings.lang` in `video/src/copy.ts`. Copy the takes without text, re-shoot the others, then
+`build.sh --film film/<lang>`. One build at a time: they share video/src/data and public/clips.
+
 Editable timeline for a hand finish in DaVinci Resolve / Premiere: only when the owner asks
 (`references/editing.md`).
 
@@ -193,7 +201,7 @@ Editable timeline for a hand finish in DaVinci Resolve / Premiere: only when the
 - `references/editing.md`: the bar, edit rules, motion toolbox, outside motion, music, editable timeline
 - `pipeline/`: filmcfg (film.json), takes, prepare, sync, runaudio, events, mixfilm, beatgrid, build.py via build.sh
 - `music/`: engine, styles (storybook, gayageum), compose, mix
-- `capture/`: macos.py/.sh and android.py/.sh (proven), web.md (proven headless), ios-sim.md (untested)
+- `capture/`: macos.py/.sh and android.py/.sh (proven), ios_sim.py/.sh + ios-sim.md (proven), web.md (proven headless)
 - `harness/`: flutter.md, timeline.schema.json
 - `qa/`: check_take.py, check_film.py, readcheck.py
 - `templates/`: film/ (film.json, PLAN.md, README.md, .gitignore), remotion/

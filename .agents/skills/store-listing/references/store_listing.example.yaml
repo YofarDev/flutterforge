@@ -1,0 +1,45 @@
+# Adapt this example at the app root after scope approval and commit it.
+# Replace all example decisions, waivers and approvals with the owner's actual answers.
+
+stores: [play, appstore]              # default: the platforms the app has
+source_locale: {play: en-GB, appstore: en-US}  # --pilot uses only these, one per selected store
+publication: {play: live, appstore: prelaunch} # verify each storefront, independent of the draft
+# Quote Norwegian as "no" in every YAML file. Unquoted no becomes a boolean.
+locales:
+  play: [en-GB, fr-FR, de-DE]         # default: the listing files of play_listing.yaml
+  play_graphics: [en-GB, fr-FR]       # default: play (Play shows the default language's images otherwise)
+  appstore: [en-US, fr-FR, de-DE]     # default: store_shots.yaml locales, else metadata/
+
+paths:                                # only where the app does not follow the defaults
+  landing: hosting/index.html
+  film: film/out/my-film.mp4
+  # appstore_images: assets/appstore/{version}/{locale}  # same version as metadata/version/
+
+waived:                               # dropped by the owner, always with the reason
+  film: "owner, 2026-12-16: after the launch"
+
+gates:                                # starts with the date, then the owner's answer; a missing gate is not passed
+  scope: "2026-12-16 everything but the film; title B"
+  # look: "2026-12-18 hook B, header ok, tablets ok"
+  # final: "2026-12-22 approved assets for 1.0.0 after the German slide 4 fix"
+
+# Only affirmative approvals for the specified action. Leave pending actions absent.
+# Archive superseded decisions below. A draft approval never covers a submission.
+ship: {}
+# Example entries under ship (replace {} with an indented mapping)
+  # landing: "2026-12-23 approved deployment to demo-site, revision abc123"
+  # play_draft: "2026-12-23 approved en-GB text diff for com.example.demo"
+  # appstore_draft: "2026-12-23 approved 1.0.0 metadata and placements, all listed locales"
+  # play_submit: "2026-12-24 approved the saved en-GB text draft for review"
+  # appstore_submit: "2026-12-24 approved first version 1.0.0 with header and search assets"
+
+extras:                               # what no file proves: how it was settled, or "n/a: why"
+  release_notes: "n/a: first release"
+  promo_video: "n/a: no film yet"
+  # play_alt_text, data_safety, featuring, app_ads_txt
+  # App Store setup: app_privacy, age_rating, content_rights, dsa_trader, review_contact,
+  # purchase_shots, appstore_settings
+
+decisions:                            # what later agents must not reopen (free form)
+  positioning: "The film quiz you play from the credits, not the poster"
+  look: "docs/play-store/promo/promo.json, theme"

@@ -166,3 +166,57 @@ line per occurrence: film, date), promoted (no | where).
 - fix: load the app's own font file from public/ with FontFace + delayRender (ridangul film/video/src/lib/theme.ts), or pass `subsets` explicitly; Pretendard covers Hangul and Latin in one file
 - seen: ridangul film, 2026-11-26
 - promoted: no
+
+### Black Dynamic Island in a simulator recording
+- platform: ios-sim
+- phase: capture
+- symptom: every frame of a `simctl io recordVideo` take has a black pill at the top, and sync finds the app rect 6 px too small with a low score (0.61)
+- cause: the simulator's SpringBoard draws the island as pixels; `--mask=ignored` only removes the corner / notch mask (tried: the island stays)
+- fix: film on a device type with a notch instead (iPhone 14 Plus, 428x926 points, 1284x2778): the notch is mask only, so the top of the recording is the app's own background and sync scores 0.95+
+- seen: la-cabine film, 2026-12-16
+- promoted: no
+
+### contentSize is in logical points on the iOS simulator
+- platform: ios-sim
+- phase: capture
+- symptom: check_take FAIL "the app view is 440x956 but film.json contentSize is 1320x2868", with advice about a macOS title bar
+- cause: contentSize was filled in device pixels; check_take compares it with the Flutter view's logical size
+- fix: contentSize = logical size (440x956), recordSize = pixels (1320x2868); a good take can be re-checked and published without re-recording
+- seen: la-cabine film, 2026-12-16
+- promoted: no
+
+### Black bars around every clip after a new capture backend
+- platform: any
+- phase: edit
+- symptom: the app sits letterboxed inside the phone frame and inside photo crops in all stills
+- cause: film.json had no `clipAspect`, so the edit used the template's 9:16 while the clips were 1272x2768
+- fix: set `clipAspect` to the size of work/clips/<tag>.mp4 right after the first synced take
+- seen: la-cabine film, 2026-12-16
+- promoted: no
+
+### The app refuses the tap because two fakes disagree
+- platform: any
+- phase: harness
+- symptom: Generate answered "The price or selection changed" in the take; the next waitFor timed out 25 s later
+- cause: a fake wallet returned a fixed price (4) while the fake pricing service showed another one (8), and the app checks both at the tap
+- fix: one source per value in the fakes (the wallet reads the registered pricing); when a run times out, look at the last frame of the recording before the log
+- seen: la-cabine film, 2026-12-16
+- promoted: no
+
+### End card stands still and fails the master check
+- platform: any
+- phase: edit
+- symptom: check_film FAIL "frozen picture 42.12-45.32s" after a full render
+- cause: the end card's lines land in the first second, then nothing moves for 3 s; stills and the preview do not show it
+- fix: a slow push on the whole card (scale 1 to 1.05 over the section); loosen nothing in the check
+- seen: la-cabine film, 2026-12-16
+- promoted: no
+
+### Translated captions run into the phone
+- platform: any
+- phase: edit
+- symptom: French lines 20 % longer than the English ones covered the phone and left the frame
+- cause: caption sizes were tuned to the first language and written in the scenes
+- fix: text and sizes per language in video/src/copy.ts; check three stills with the old footage before booking the capture
+- seen: la-cabine film, 2026-12-16
+- promoted: no

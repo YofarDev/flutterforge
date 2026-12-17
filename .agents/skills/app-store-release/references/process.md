@@ -13,7 +13,7 @@ Written 2026-11-28 before the first submission. Correct it as reality differs
 | Certificate | Your signing identity (Development / Distribution), private key lives in your Keychain | upload keystore |
 | Provisioning profile | Ties cert + bundle ID (+ devices for dev) together; Xcode auto-manages | — |
 | App Store Connect (ASC) | Web console: app record, builds, TestFlight, listing, review | Play Console |
-| ASC API key (.p8) | Lets `asc`/fastlane automate ASC (no app creation, no privacy label) | Play service account JSON |
+| ASC API key (.p8) | Lets `asc`/fastlane automate ASC (no app creation; the privacy label goes through `asc web`, with the owner's Apple session) | Play service account JSON |
 | TestFlight | Beta distribution: internal (instant) / external (beta review) | internal / closed testing tracks |
 | App Review | Human review of every version, ~1 day typical | Play review (mostly automated) |
 
@@ -29,7 +29,8 @@ per app: register bundle ID → signing (Xcode auto) → create app record (web)
 flutter build ipa → upload → processing (~15 min) → TestFlight internal → test on iPhone
    │
 listing: name/subtitle/keywords/description/screenshots (+ localisations)
-declarations: privacy label, age rating, review notes, pricing, availability
+declarations: privacy label, age rating, content rights, EU trader status (account + app), review contact
+purchases: names, prices, one review screenshot each, pricing, availability
    │
 asc validate → submit for review → (approved | rejected → fix → resubmit)
    │

@@ -18,6 +18,7 @@ a default storyboard. The config reference lives in the
 
 import argparse
 import base64
+import contextlib
 import copy
 import hashlib
 import html
@@ -25,12 +26,15 @@ import json
 import math
 import mimetypes
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -75,6 +79,12 @@ PARAMETERS = [
         "description": "Do not render the feature graphic",
     },
     {
+        "name": "assets",
+        "type": "str",
+        "default": "",
+        "description": "Comma-separated groups to render: screenshots, feature, creative (empty = all configured)",
+    },
+    {
         "name": "export",
         "type": "bool",
         "default": False,
@@ -97,6 +107,12 @@ PARAMETERS = [
         "type": "str",
         "default": "chrome",
         "description": "chrome (installed Google Chrome), chromium (Playwright's own) or a browser executable path",
+    },
+    {
+        "name": "workers",
+        "type": "int",
+        "default": 1,
+        "description": "Browsers rendering at once (1-4; each takes a core and about 400 MB)",
     },
     {
         "name": "headers",
@@ -128,6 +144,24 @@ FEATURE_SIZE = (1024, 500)
 ASSET_HOST = "http://promo.local"
 PLAY_LIMITS = {"min_side": 320, "max_side": 3840, "max_ratio": 2.3, "max_bytes": 8 * 1024 * 1024}
 TABLETS = {"tablet7", "tablet10"}
+# App Store creative assets (iOS 27+): canvas, art safe area (x, y, w, h), in pixels. Source, checked 2026-12-16:
+# https://developer.apple.com/help/app-store-connect/reference/app-information/creative-assets-specifications
+# The universal safe area is NOT vertically centred. All three are written as opaque PNG.
+CREATIVE = {
+    "header": {"size": (3840, 1646), "safe": (1097, 493, 1646, 661)},
+    "search": {"size": (3840, 2560), "safe": (836, 765, 2168, 1030)},
+    "universal": {"size": (5244, 2950), "safe": (1921, 660, 1402, 962)},
+}
+ASSET_GROUPS = ("screenshots", "feature", "creative")
+# Scale of the screenshot the contrast checks measure (see Renderer.render).
+QA_SCALE = 0.5
+# Days an unused render-cache entry is kept.
+CACHE_DAYS = 14
+# Apple's creative-asset rules: no price, URL, copyright symbol, other platform or Apple recognition.
+CREATIVE_BANNED = [
+    r"[$€£¥₹]\s?\d|\d\s?[$€£¥₹]", r"https?://|www\.|\b[\w-]+\.(com|app|io|net|org|dev)\b", r"[©®™]",
+    r"\bandroid\b|\bgoogle\s?play\b", r"editor.?s choice|(app|game) of the (day|year)|apple design award",
+]
 
 # Words Google Play's metadata policy rejects in store graphics (rankings,
 # prices, calls to action). Warnings only: a human judges the context.
@@ -223,6 +257,8 @@ LAYOUTS = (
     "before_after", "panorama", "custom",
 )
 FEATURE_LAYOUTS = ("feature_split", "feature_custom")
+CREATIVE_DEFAULT = {"header": "creative_center", "search": "creative_split", "universal": "creative_center"}
+CREATIVE_LAYOUTS = ("creative_center", "creative_split", "creative_custom")
 
 
 class PromoError(RuntimeError):
@@ -366,6 +402,7 @@ class Config:
         self.slides = data.get("slides") or []
         self.tablets = data.get("tablets") or {}
         self.feature = data.get("feature_graphic")
+        self.creative = data.get("creative_assets") or {}
         self.output = data.get("output") or {}
         self.qa = data.get("qa") or {}
         self.fallback_locale = data.get("fallback_locale")
@@ -416,6 +453,18 @@ class Config:
             layout = self.feature.get("layout", "feature_split")
             if layout not in FEATURE_LAYOUTS:
                 raise PromoError(f"feature_graphic: unknown layout '{layout}'. Use one of {', '.join(FEATURE_LAYOUTS)}.")
+
+        for name, asset in self.creative.items():
+            if name not in CREATIVE:
+                raise PromoError(f"creative_assets: unknown asset '{name}'. Use {', '.join(CREATIVE)}.")
+            if not isinstance(asset, dict):
+                raise PromoError(f"creative_assets.{name}: expected an object.")
+            layout = asset.get("layout", CREATIVE_DEFAULT[name])
+            if layout not in CREATIVE_LAYOUTS:
+                raise PromoError(f"creative_assets.{name}: unknown layout '{layout}'. "
+                                 f"Use one of {', '.join(CREATIVE_LAYOUTS)}.")
+            if layout != "creative_custom" and not slide_screens(asset):
+                raise PromoError(f"creative_assets.{name}: set `screens` (layout {layout}).")
 
     def copy_for(self, locale, key, report):
         entries = self.copy.get(locale) or {}
@@ -511,9 +560,23 @@ class Report:
     def __init__(self):
         self.items = []
         self.images = []
+        self._local = threading.local()
 
     def _add(self, level, locale, slide, message, device=None):
-        self.items.append({"level": level, "locale": locale, "slide": slide, "device": device, "message": message})
+        item = {"level": level, "locale": locale, "slide": slide, "device": device, "message": message}
+        self.items.append(item)
+        captured = getattr(self._local, "captured", None)
+        if captured is not None:
+            captured.append(item)
+
+    @contextlib.contextmanager
+    def capture(self):
+        """The items this thread adds: other workers add theirs meanwhile."""
+        self._local.captured = []
+        try:
+            yield self._local.captured
+        finally:
+            self._local.captured = None
 
     def error(self, locale, slide, message, device=None):
         self._add("error", locale, slide, message, device)
@@ -541,12 +604,29 @@ class Assets:
     def __init__(self, work_dir):
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
+        # resolved, or the macOS /var -> /private/var link hides its own files
+        self.work = self.work.resolve()
         self.routes = {}
         self._cache = {}
+        # two workers may prepare the same file at once (a fallback screen)
+        self._lock = threading.RLock()
 
     def url_for(self, path):
         path = Path(path)
-        digest = hashlib.sha1(str(path.resolve()).encode()).hexdigest()[:12]
+        resolved = str(path.resolve())
+        # The URL is part of the document, which is what the render cache keys
+        # on: mtime and size make a new capture change it. Files this run
+        # prepared (crops, strips) sit in a temporary folder that differs every
+        # run; their name already hashes their source and its mtime.
+        if self.work in path.resolve().parents:
+            resolved = path.name
+        else:
+            try:
+                stat = path.stat()
+                resolved += f":{stat.st_mtime_ns}:{stat.st_size}"
+            except OSError:
+                pass
+        digest = hashlib.sha1(resolved.encode()).hexdigest()[:12]
         key = f"/a/{digest}/{path.name}"
         self.routes[key] = str(path)
         return ASSET_HOST + key
@@ -558,6 +638,10 @@ class Assets:
 
     def screen(self, path, crop):
         """Crop (fractions l,t,r,b) and return (url, width, height)."""
+        with self._lock:
+            return self._screen(path, crop)
+
+    def _screen(self, path, crop):
         from PIL import Image
 
         path = Path(path)
@@ -597,9 +681,13 @@ class Assets:
 
     def background_strip(self, path, height, width):
         """Mirror-tile a background image into a strip of at least `width`."""
+        with self._lock:
+            return self._background_strip(path, height, width)
+
+    def _background_strip(self, path, height, width):
         from PIL import Image
 
-        key = ("strip", str(Path(path).resolve()), height, width)
+        key = ("strip", str(Path(path).resolve()), path.stat().st_mtime_ns, height, width)
         if key in self._cache:
             return self._cache[key]
         with Image.open(path) as image:
@@ -730,6 +818,46 @@ def preset_layers(layout, slide, params):
     return []
 
 
+def creative_layers(layout, asset, spec):
+    """Device layers of a creative asset, in fractions of the art safe area.
+
+    The message (text, main screen) stays inside the safe area; values below 0 or above 1 reach
+    into the auxiliary area around it, which the App Store may crop away."""
+    (width, height), (sx, sy, sw, sh) = spec["size"], spec["safe"]
+    screens = slide_screens(asset)
+    if layout == "creative_custom" or not screens:
+        return []
+    p = asset.get("params") or {}
+    margin = min(sx, width - sx - sw)
+    room = 2 * min(sy + sh / 2, height - sy - sh / 2)  # tallest layer centred on the safe area
+    phone = 0.48                                       # width / height of a framed phone
+
+    def dev(screen, x, tall, rotate, dim, z):
+        h = p.get("h", tall) if z == 2 else p.get("side_h", tall)
+        layer = {"type": "device", "screen": screen, "x": x, "y": 0.5 - h / 2, "h": h, "rotate": rotate,
+                 "bleed": True, "z": z}
+        if dim:
+            layer["dim"] = dim
+        layer.update(asset.get("device") or {})
+        return layer
+
+    side = min(0.95 * room, 0.8 * margin / phone) / sh
+    left, right = -margin / 2 / sw, 1 + margin / 2 / sw
+    if layout == "creative_center":
+        # One screen: it goes on the right. Two: left and right.
+        out = [dev(screens[0], p.get("side_x", right), side, p.get("rotate", 7), 0, 1)]
+        if len(screens) > 1:
+            out.append(dev(screens[1], 1 - p.get("side_x", right), side, -p.get("rotate", 7), 0, 1))
+        return out
+    main = min(0.95 * room, 0.4 * sw / phone) / sh
+    out = [dev(screens[0], p.get("x", 0.78), main, p.get("rotate", 4), 0, 2)]
+    if len(screens) > 1:
+        out.insert(0, dev(screens[1], p.get("side_x", right), side * 0.85, 8, 0.25, 1))
+    if len(screens) > 2:
+        out.insert(0, dev(screens[2], 1 - p.get("side_x", right), side * 0.85, -8, 0.25, 1))
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # HTML building
 # --------------------------------------------------------------------------- #
@@ -827,7 +955,8 @@ class SlideBuild:
             opacity = item.get("opacity", 1)
             blend = item.get("blend", "normal")
             if kind == "glow":
-                radius = item.get("r", 0.4) * self.u * 100 * (1 if self.kind == "slide" else 1.2)
+                short = min(self.W, self.H) if self.kind == "creative" else self.u * 100
+                radius = item.get("r", 0.4) * short * (1 if self.kind == "slide" else 1.2)
                 color = item.get("color", "#ffffff")
                 out.append(
                     f'<div class="decor" style="left:{cx - radius:.1f}px;top:{cy - radius:.1f}px;'
@@ -858,6 +987,8 @@ class SlideBuild:
         `total_w` is the whole canvas (two parts for a panorama); `part_w` one output image,
         which decides the orientation."""
         landscape = part_w > self.H
+        if self.kind == "creative":
+            return tuple(text_cfg["safe"])
         if self.kind == "feature":
             text_w = text_cfg.get("feature_text_w", 0.44)
             return (x0 + total_w * text_w, 0, total_w * (1 - text_w), self.H)
@@ -1128,7 +1259,10 @@ class SlideBuild:
         u = self.u
         align = text_cfg.get("align", "center")
         landscape = part_w > self.H and self.kind != "feature"
-        if self.kind == "feature":
+        if self.kind == "creative":
+            left, box_top, width, max_h = text_cfg["box"]
+            top_css = f"top:{box_top + max_h / 2:.1f}px;transform:translateY(-50%)"
+        elif self.kind == "feature":
             width = part_w * text_cfg.get("feature_text_w", 0.44) - 2 * 5 * u
             left = part_left + 6 * u
             top_css = f"top:{self.H / 2:.1f}px;transform:translateY(-50%)"
@@ -1432,9 +1566,15 @@ class Renderer:
         shot = page.screenshot(type="png", clip={"x": 0, "y": 0, "width": width, "height": height},
                                animations="disabled", caret="hide", timeout=60000)
         page.evaluate("document.documentElement.classList.add('qa-hide-text')")
-        bare = page.screenshot(type="png", clip={"x": 0, "y": 0, "width": width, "height": height},
-                               animations="disabled", caret="hide", timeout=60000)
+        # The text-hidden pass only feeds the contrast checks, on samples of at
+        # most 160x80: half scale gives the same ratios at a third of the cost.
+        small = cdp.send("Page.captureScreenshot", {"format": "png", "clip": {
+            "x": 0, "y": 0, "width": width, "height": height, "scale": QA_SCALE}})
         page.evaluate("document.documentElement.classList.remove('qa-hide-text')")
+        from PIL import Image
+
+        with Image.open(BytesIO(base64.b64decode(small["data"]))) as image:
+            bare = image.convert("RGB").resize((width, height), Image.BILINEAR)
         return shot, bare, metrics, fonts
 
     def _fonts(self, cdp):
@@ -1444,7 +1584,7 @@ class Renderer:
             cdp.send("CSS.enable")
             root = cdp.send("DOM.getDocument", {"depth": -1})["root"]["nodeId"]
             for selector, label in ((".headline, .headline *", "headline"), (".sub, .sub *", "sub"),
-                                    (".kicker, .kicker *", "kicker"), (".chip", "chip")):
+                                    (".kicker, .kicker *", "kicker"), (".chip, .chip *", "chip")):
                 node_ids = cdp.send("DOM.querySelectorAll", {"nodeId": root, "selector": selector})["nodeIds"]
                 for node_id in node_ids:
                     for font in cdp.send("CSS.getPlatformFontsForNode", {"nodeId": node_id}).get("fonts", []):
@@ -1455,6 +1595,73 @@ class Renderer:
         except Exception as exc:  # noqa: BLE001 - font report is best effort
             used["_error"] = str(exc)
         return used
+
+
+class RenderCache:
+    """Finished images keyed by their inputs, so a re-render does only what changed.
+
+    An entry is the image with its record and the QA issues of the render that
+    made it: a hit reports exactly what that render reported. The key holds the
+    document (so the copy, the theme and the path, mtime and size of every file
+    it shows) and a hash of this script."""
+
+    def __init__(self, root, salt):
+        self.root = Path(root)
+        self.salt = salt
+        self.prune()
+
+    def prune(self):
+        """Drop entries no render has used for CACHE_DAYS: a copy of an image each."""
+        limit = time.time() - CACHE_DAYS * 86400
+        for folder in self.root.glob("*"):
+            try:
+                if folder.is_dir() and folder.stat().st_mtime < limit:
+                    shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                pass
+
+    def key(self, *parts):
+        digest = hashlib.sha1(self.salt.encode())
+        for part in parts:
+            digest.update(b"\0")
+            digest.update(part if isinstance(part, bytes) else json.dumps(part, sort_keys=True).encode("utf-8"))
+        return digest.hexdigest()[:20]
+
+    def get(self, key, path):
+        """(record with its new path, issues) for a hit, else None."""
+        folder = self.root / key
+        image, meta = folder / ("image" + Path(path).suffix), folder / "entry.json"
+        if not (image.is_file() and meta.is_file()):
+            return None
+        try:
+            entry = json.loads(meta.read_text(encoding="utf-8"))
+        except ValueError:
+            return None
+        os.utime(folder)
+        shutil.copy2(image, path)
+        record = entry["record"]
+        record["path"] = str(path)
+        return record, entry["issues"]
+
+    def put(self, key, path, record, issues):
+        folder = self.root / key
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, folder / ("image" + Path(path).suffix))
+        (folder / "entry.json").write_text(
+            json.dumps({"record": dict(record, path=None), "issues": issues}, ensure_ascii=False), encoding="utf-8")
+
+
+class NoCache:
+    """The render cache, switched off (SCRIPT4ME_NO_CACHE): nothing is kept or reused."""
+
+    def key(self, *parts):
+        return None
+
+    def get(self, key, path):
+        return None
+
+    def put(self, *args):
+        pass
 
 
 # --------------------------------------------------------------------------- #
@@ -1470,6 +1677,19 @@ class Job:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.outputs = {}  # (locale, device) -> list of dicts
         self.features = {}
+        self.creatives = {}  # (locale, asset) -> record
+        self.cache = NoCache()
+        if not os.environ.get("SCRIPT4ME_NO_CACHE"):
+            cache_root = os.environ.get("SCRIPT4ME_CACHE_DIR") or str(Path(out_root) / ".cache")
+            # any change to this script may change its images: it empties the cache
+            self.cache = RenderCache(Path(cache_root) / cfg.slug,
+                                     hashlib.sha1(Path(__file__).read_bytes()).hexdigest())
+        groups = [x.strip() for x in (params.get("assets") or "").split(",") if x.strip()]
+        if set(groups) - set(ASSET_GROUPS):
+            raise PromoError(f"Unknown assets= group. Use {', '.join(ASSET_GROUPS)}.")
+        self.groups_wanted = set(groups or ASSET_GROUPS)
+        if groups == ["creative"] and not cfg.creative:
+            raise PromoError("assets=creative needs `creative_assets` in the promo config.")
         fmt = (params.get("output_format") or cfg.output.get("format") or "png").lower()
         self.fmt = "jpg" if fmt in ("jpg", "jpeg") else "png"
         wanted_locales = [x.strip() for x in (params.get("locales") or "").split(",") if x.strip()]
@@ -1487,9 +1707,11 @@ class Job:
             raise PromoError("Unknown slide id in slides=.")
         devices = [x.strip() for x in (params.get("devices") or "").split(",") if x.strip()]
         self.devices = devices or list(cfg.output.get("devices") or ["phone"])
+        if "screenshots" not in self.groups_wanted:
+            self.devices = []
         for device in self.devices:
-            if not self.slides and device not in TABLETS and not cfg.feature:
-                raise PromoError("No screenshots or feature graphic configured.")
+            if not self.slides and device not in TABLETS and not cfg.feature and not cfg.creative:
+                raise PromoError("No screenshots, feature graphic or creative assets configured.")
             if device in TABLETS:
                 ids = cfg.tablets.get(device)
                 if (not isinstance(ids, list) or not 1 <= len(ids) <= 8 or
@@ -1534,40 +1756,114 @@ class Job:
         return merged
 
     # ---- run -------------------------------------------------------------------
+    def render_items(self, items):
+        """Run [work(renderer)] with `workers` browsers, a thread and a browser each.
+
+        Results come back through self.outputs, in the order of `items`. With one
+        worker it is the plain sequential loop. Returns the external requests that
+        were blocked."""
+        workers = max(1, min(int(self.params.get("workers") or 1), len(items)))
+        blocked = []
+
+        def run_all(renderer):
+            for item in items:
+                item(renderer)
+
+        if workers == 1:
+            with Renderer(self.params.get("browser"), self.assets) as renderer:
+                run_all(renderer)
+            return renderer.blocked
+        # Each thread drains the queue with its own browser: the sync Playwright
+        # API cannot be shared between threads. A failure stops the taking of
+        # new items; the browsers still open are closed on the way out.
+        pending, errors = queue.SimpleQueue(), []
+        for item in items:
+            pending.put(item)
+        for _ in range(workers):
+            pending.put(None)
+
+        def work():
+            try:
+                with Renderer(self.params.get("browser"), self.assets) as renderer:
+                    while not errors:
+                        item = pending.get()
+                        if item is None:
+                            break
+                        item(renderer)
+                blocked.extend(renderer.blocked)
+            except Exception as exc:  # noqa: BLE001 - reported after every thread has stopped
+                errors.append(exc)
+
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if errors:
+            raise errors[0]
+        return blocked
+
     def run(self):
         started = time.time()
         render_count = 0
-        with Renderer(self.params.get("browser"), self.assets) as renderer:
-            for device in self.devices:
-                width, height = self.canvas(device)
-                if device in TABLETS:
-                    for locale in self.locales:
-                        files = self.render_tablet(locale, device)
-                        self.outputs[(locale, device)] = files
-                        render_count += len(files)
-                    continue
-                groups = self.groups()
-                offsets, strip_w = self.strip_offsets(width, groups)
+        items, counts = [], []
+
+        def add(work, count):
+            items.append(work)
+            counts.append(count)
+
+        for device in self.devices if "screenshots" in self.groups_wanted else []:
+            width, height = self.canvas(device)
+            if device in TABLETS:
+                # Pillow only: nothing for a second browser to do
                 for locale in self.locales:
-                    files = []
-                    position = 0
+                    files = self.render_tablet(locale, device)
+                    self.outputs[(locale, device)] = files
+                    render_count += len(files)
+                continue
+            groups = self.groups()
+            offsets, strip_w = self.strip_offsets(width, groups)
+            for locale in self.locales:
+                def work(renderer, locale=locale):
+                    files, position = [], 0
                     for (slide, span), offset in zip(groups, offsets):
                         files.extend(self.render_group(renderer, locale, device, width, height, slide, span,
                                                        offset, strip_w, position))
                         position += span
-                        render_count += 1
                     self.outputs[(locale, device)] = files
                     log(f"  {device} {locale}: {len(files)} image(s)")
-            if self.cfg.feature and not self.params.get("skip_feature_graphic"):
-                for locale in self.locales:
+                add(work, sum(span for _, span in groups))
+        if self.cfg.feature and "feature" in self.groups_wanted and not self.params.get("skip_feature_graphic"):
+            for locale in self.locales:
+                def work(renderer, locale=locale):
                     self.render_feature(renderer, locale)
-                    render_count += 1
-            if renderer.blocked:
-                self.report.warn("*", "network", f"blocked {len(renderer.blocked)} external request(s), e.g. {renderer.blocked[0]}")
+                add(work, 1)
+        if self.cfg.creative and "creative" in self.groups_wanted:
+            for locale in self.locales:
+                def work(renderer, locale=locale):
+                    for name in self.cfg.creative:
+                        self.render_creative(renderer, locale, name)
+                    log(f"  creative {locale}: {len(self.cfg.creative)} image(s)")
+                add(work, len(self.cfg.creative))
+        blocked = self.render_items(items)
+        render_count += sum(counts)
+        self.in_plan_order()
+        if blocked:
+            self.report.warn("*", "network", f"blocked {len(blocked)} external request(s), e.g. {blocked[0]}")
         self.set_checks()
         self.contact_sheets()
         report_md = self.write_reports(time.time() - started, render_count)
         return report_md
+
+    def in_plan_order(self):
+        """Reports and sheets must not depend on which thread finished first."""
+        locales = {locale: i for i, locale in enumerate(self.locales)}
+        devices = {device: i for i, device in enumerate(self.devices)}
+        assets = {name: i for i, name in enumerate(self.cfg.creative or {})}
+        self.outputs = dict(sorted(self.outputs.items(), key=lambda kv: (devices[kv[0][1]], locales[kv[0][0]])))
+        self.features = dict(sorted(self.features.items(), key=lambda kv: locales[kv[0]]))
+        self.creatives = dict(sorted(self.creatives.items(), key=lambda kv: (locales[kv[0][0]], assets[kv[0][1]])))
+        self.report.items.sort(key=lambda item: locales.get(item["locale"], -1))
 
     def render_tablet(self, locale, device):
         """Fit each native tablet capture, preserving the full UI and orientation."""
@@ -1633,22 +1929,40 @@ class Job:
         document = build.document("\n".join(body), base_color)
 
         name = slugify(f"{locale}_{device}_{slide_id}")
-        shot, bare, metrics, fonts = renderer.render(document, canvas_w, height, name)
         out_dir = self.run_dir / locale / device
         out_dir.mkdir(parents=True, exist_ok=True)
         if self.params.get("keep_html"):
             (out_dir / f"{position + 1:02d}_{slide_id}.html").write_text(document, encoding="utf-8")
+        names = [f"{position + i + 1:02d}_{part_id}.{self.fmt}" for i, (part_id, _) in enumerate(parts)]
+        keys = [self.cache.key(document, canvas_w, height, locale, device, name) for name in names]
+        hits = [self.cache.get(key, out_dir / name) for key, name in zip(keys, names)]
+        if all(hits):
+            results = []
+            for number, (record, issues) in zip(range(position + 1, position + 1 + len(parts)), hits):
+                record["number"] = number
+                self.report.items.extend(issues)
+                results.append(record)
+            return results
+        shot, bare, metrics, fonts = renderer.render(document, canvas_w, height, name)
         results = []
         for index, (part_id, part_left) in enumerate(parts):
             number = position + index + 1
-            path = out_dir / f"{number:02d}_{part_id}.{self.fmt}"
+            path = out_dir / names[index]
             self.save(shot, path, crop=(part_left, 0, part_left + width, height))
             record = {"slide": part_id, "base": slide_id, "layout": layout, "role": slide.get("role"),
                       "path": str(path), "number": number,
                       "screens": slide_screens(slide), "copy": copies[index] if index < len(copies) else {}}
-            self.check_image(record, locale, device, width, height, part_left, metrics, fonts, bare)
+            issues = self.checked(record, lambda: self.check_image(record, locale, device, width, height, part_left,
+                                                                    metrics, fonts, bare))
+            self.cache.put(keys[index], path, record, issues)
             results.append(record)
         return results
+
+    def checked(self, record, check):
+        """Run a check_image call; returns the report items it added (for the render cache)."""
+        with self.report.capture() as issues:
+            check()
+        return issues
 
     def render_feature(self, renderer, locale):
         fg = self.cfg.feature
@@ -1681,15 +1995,80 @@ class Job:
         body.extend(build.layer_html)
         body.append(build.decor_html(0, width, front=True))
         document = build.document("\n".join(body), base_color)
-        shot, bare, metrics, fonts = renderer.render(document, width, height, f"{slugify(locale)}_feature")
         out_dir = self.run_dir / locale
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / f"feature_graphic.{self.fmt}"
-        self.save(shot, path)
-        record = {"slide": "feature", "base": "feature", "layout": layout, "path": str(path), "number": 0,
-                  "screens": slide_screens(fg), "copy": {}}
-        self.check_image(record, locale, "feature", width, height, 0, metrics, fonts, bare, feature=True)
+        key = self.cache.key(document, width, height, locale, path.name)
+        hit = self.cache.get(key, path)
+        if hit:
+            record, issues = hit
+            self.report.items.extend(issues)
+        else:
+            shot, bare, metrics, fonts = renderer.render(document, width, height, f"{slugify(locale)}_feature")
+            self.save(shot, path)
+            record = {"slide": "feature", "base": "feature", "layout": layout, "path": str(path), "number": 0,
+                      "screens": slide_screens(fg), "copy": {}}
+            issues = self.checked(record, lambda: self.check_image(record, locale, "feature", width, height, 0, metrics,
+                                                                    fonts, bare, feature=True))
+            self.cache.put(key, path, record, issues)
         self.features[locale] = record
+
+    def render_creative(self, renderer, locale, name):
+        """Product page header, search results asset or universal asset of the App Store."""
+        asset, spec = self.cfg.creative[name], CREATIVE[name]
+        (width, height), safe = spec["size"], spec["safe"]
+        sx, sy, sw, sh = safe
+        device = f"creative-{name}"
+        layout = asset.get("layout", CREATIVE_DEFAULT[name])
+        build = SlideBuild(self.cfg, self.assets, self.report, locale, device, width, height,
+                           [(name, 0)], kind="creative")
+        build.u = sh / 100.0
+        text_cfg = self.text_cfg(asset)
+        # Sizes in % of the safe area's height, with room for small thumbnails of the whole canvas.
+        for field, default in (("headline_size", 22), ("headline_min", 13), ("sub_size", 8.5), ("sub_min", 6.5),
+                               ("kicker_size", 5.5), ("max_lines", 3), ("gap", 4)):
+            text_cfg[field] = (asset.get("text") or {}).get(field, asset.get(field, default))
+        text_w = asset.get("text_w", 0.52 if layout == "creative_split" else 1.0)
+        align = asset.get("align", "left" if layout == "creative_split" else "center")
+        # Glyphs reach past their line box: without this margin, fitted text could leave the safe area.
+        pad, vpad = 0.02 * sw, 0.06 * sh
+        text_cfg.update({"align": align, "safe": safe,
+                         "box": (sx + pad, sy + vpad, sw * text_w - 2 * pad, sh - 2 * vpad)})
+        base_color, bg_html = build.background_html(0, width)
+        body = [bg_html, build.decor_html(0, width, front=False)]
+        entry = {}
+        key = asset.get("copy")  # no `copy`: artwork without text
+        if key:
+            entry = (self.cfg.copy.get(locale) or {}).get(key)
+            if not entry:
+                self.report.error(locale, name, f"missing local copy '{key}'", device)
+                entry = {}
+            body.append(build.text_html(text_cfg, entry, 0, width, name))
+        stage = build.stage_for(text_cfg, 0, width, width)
+        for layer in creative_layers(layout, asset, spec) + list(asset.get("layers") or []):
+            build.add_layer(layer, stage, name, None)
+        body.extend(build.layer_html)
+        body.append(build.decor_html(0, width, front=True))
+        document = build.document("\n".join(body), base_color)
+        out_dir = self.run_dir / locale
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if self.params.get("keep_html"):
+            (out_dir / f"creative_{name}.html").write_text(document, encoding="utf-8")
+        path = out_dir / f"creative_{name}.png"
+        key = self.cache.key(document, width, height, locale, path.name)
+        hit = self.cache.get(key, path)
+        if hit:
+            record, issues = hit
+            self.report.items.extend(issues)
+        else:
+            shot, bare, metrics, fonts = renderer.render(document, width, height, f"{slugify(locale)}_{device}")
+            self.save(shot, path)
+            record = {"slide": name, "base": name, "layout": layout, "path": str(path), "number": 0,
+                      "screens": slide_screens(asset), "copy": entry}
+            issues = self.checked(record, lambda: self.check_image(record, locale, device, width, height, 0, metrics,
+                                                                    fonts, bare, creative=name))
+            self.cache.put(key, path, record, issues)
+        self.creatives[(locale, name)] = record
 
     def save(self, png_bytes, path, crop=None):
         from io import BytesIO
@@ -1699,13 +2078,16 @@ class Job:
             image = image.convert("RGB")
             if crop:
                 image = image.crop(crop)
-            if self.fmt == "png":
-                image.save(path, optimize=True)
+            if Path(path).suffix == ".png":
+                # No `optimize`: it is zlib level 9, about 9x slower for a file
+                # barely 8% smaller, and it was half of the time of an image.
+                image.save(path)
             else:
                 image.save(path, quality=93, subsampling=0, optimize=True)
 
     # ---- checks ----------------------------------------------------------------
-    def check_image(self, record, locale, device, width, height, part_left, metrics, fonts, bare_png, feature=False):
+    def check_image(self, record, locale, device, width, height, part_left, metrics, fonts, bare_png, feature=False,
+                    creative=None):
         from io import BytesIO
         from PIL import Image
 
@@ -1721,12 +2103,13 @@ class Job:
             rep.error(locale, slide, f"size {w}x{h}, expected {width}x{height}", device)
         if mode not in ("RGB", "L"):
             rep.error(locale, slide, f"image mode {mode} (alpha not allowed)", device)
-        # The feature graphic has its own fixed size.
-        if not feature and (min(w, h) < PLAY_LIMITS["min_side"] or max(w, h) > PLAY_LIMITS["max_side"]):
+        # The feature graphic and the App Store creative assets have their own fixed sizes.
+        fixed = feature or bool(creative)
+        if not fixed and (min(w, h) < PLAY_LIMITS["min_side"] or max(w, h) > PLAY_LIMITS["max_side"]):
             rep.error(locale, slide, f"side outside {PLAY_LIMITS['min_side']}-{PLAY_LIMITS['max_side']} px", device)
-        if not feature and max(w, h) / min(w, h) > PLAY_LIMITS["max_ratio"] + 1e-6:
+        if not fixed and max(w, h) / min(w, h) > PLAY_LIMITS["max_ratio"] + 1e-6:
             rep.error(locale, slide, "aspect ratio above 2.3:1", device)
-        if size > PLAY_LIMITS["max_bytes"]:
+        if not creative and size > PLAY_LIMITS["max_bytes"]:
             rep.error(locale, slide, f"file is {size / 1e6:.1f} MB (Play limit 8 MB)", device)
         for img in metrics.get("images", []):
             if not img.get("ok"):
@@ -1736,7 +2119,7 @@ class Job:
         margin = 0.03 * min(width, height)
         texts = [t for t in metrics.get("texts", []) if t.get("id") == slide]
         record["text"] = []
-        bare = Image.open(BytesIO(bare_png)).convert("RGB")
+        bare = bare_png if isinstance(bare_png, Image.Image) else Image.open(BytesIO(bare_png)).convert("RGB")
         for text in texts:
             info = {"headline_px": round(text["headlinePx"], 1), "headline_lines": text["headlineLines"],
                     "sub_px": round(text["subPx"], 1), "sub_lines": text["subLines"]}
@@ -1747,13 +2130,18 @@ class Job:
             # Legibility at Play's carousel size (~160 dp wide phone screenshots).
             thumb = text["headlinePx"] * (160 / width) if width < height else text["headlinePx"] * (300 / width)
             info["headline_dp_in_store"] = round(thumb, 1)
-            if not feature and text["headlineLines"] and thumb < 10:
+            if not fixed and text["headlineLines"] and thumb < 10:
                 rep.warn(locale, slide, f"headline ~{thumb:.1f}dp in the store carousel (small)", device)
             ink = text.get("ink")
             if ink:
                 local = [ink[0] - part_left, ink[1], ink[2], ink[3]]
                 if local[0] < margin or local[1] < margin or local[0] + local[2] > width - margin or local[1] + local[3] > height - margin:
                     rep.warn(locale, slide, "text closer than 3% to the edge", device)
+                if creative:
+                    sx, sy, sw, sh = CREATIVE[creative]["safe"]
+                    if (local[0] < sx - 1 or local[1] < sy - 1 or local[0] + local[2] > sx + sw + 1
+                            or local[1] + local[3] > sy + sh + 1):
+                        rep.error(locale, slide, "text outside Apple's art safe area (cropped on some devices)", device)
                 if feature:
                     play = (width / 2 - 80, height / 2 - 80, 160, 160)
                     if rect_intersection(local, play) > 0:
@@ -1787,7 +2175,7 @@ class Job:
             sx_, sy_, sw_, sh_ = layer["screen"]
             best = max(best, rect_intersection((sx_ - part_left, sy_, sw_, sh_), (0, 0, width, height)))
         record["product_area"] = round(best / (width * height), 3)
-        if not feature and metrics.get("layers") and record["product_area"] < 0.18:
+        if not fixed and metrics.get("layers") and record["product_area"] < 0.18:
             rep.warn(locale, slide, f"largest product UI covers only {record['product_area']:.0%} of the image", device)
 
         for layer in metrics.get("layers", []):
@@ -1875,6 +2263,13 @@ class Job:
                 for pattern in banned:
                     if pattern.search(text):
                         rep.warn(locale, record["slide"], f"policy-sensitive wording '{pattern.pattern}' (rankings, price, calls to action)", device)
+        apple = banned + [re.compile(p, re.I) for p in CREATIVE_BANNED]
+        for (locale, name), record in self.creatives.items():
+            text = " ".join(plain_text(record["copy"].get(k)) for k in ("kicker", "headline", "sub") if record["copy"].get(k))
+            for pattern in apple:
+                if pattern.search(text):
+                    rep.warn(locale, name, f"policy-sensitive wording '{pattern.pattern}' (Apple creative assets)",
+                             f"creative-{name}")
         expected = self.cfg.output.get("count")
         if expected:
             for (locale, device), files in self.outputs.items():
@@ -1971,7 +2366,35 @@ class Job:
             out = self.run_dir / "contact_feature_graphics.jpg"
             sheet.save(out, quality=88)
             sheets.append(out)
+        if self.creatives:
+            sheets.append(self.creative_sheet(small))
         self.sheets = sheets
+
+    def creative_sheet(self, font):
+        """Every creative asset, one row per locale, with Apple's art safe area outlined."""
+        from PIL import Image, ImageDraw
+
+        thumb_h, gap, label = 400, 24, 30
+        names = [n for n in CREATIVE if any(key[1] == n for key in self.creatives)]
+        widths = [round(CREATIVE[n]["size"][0] * thumb_h / CREATIVE[n]["size"][1]) for n in names]
+        sheet = Image.new("RGB", (gap + sum(w + gap for w in widths),
+                                  gap + len(self.locales) * (thumb_h + label + gap)), (241, 243, 244))
+        draw = ImageDraw.Draw(sheet)
+        for row, locale in enumerate(self.locales):
+            x, y = gap, gap + row * (thumb_h + label + gap)
+            for name, width in zip(names, widths):
+                record = self.creatives.get((locale, name))
+                if record:
+                    draw.text((x, y), f"{locale} · {name} · outline = safe area (not in the file)", fill=(32, 33, 36), font=font)
+                    with Image.open(record["path"]) as image:
+                        sheet.paste(image.resize((width, thumb_h), Image.LANCZOS), (x, y + label))
+                    k = thumb_h / CREATIVE[name]["size"][1]
+                    sx, sy, sw, sh = [v * k for v in CREATIVE[name]["safe"]]
+                    draw.rectangle((x + sx, y + label + sy, x + sx + sw, y + label + sy + sh), outline=(255, 0, 120), width=2)
+                x += width + gap
+        out = self.run_dir / "contact_creative.jpg"
+        sheet.save(out, quality=88)
+        return out
 
     def _ui_font(self, size):
         from PIL import ImageFont
@@ -1999,6 +2422,7 @@ class Job:
             "issues": rep.items,
             "images": {f"{locale}/{device}": files for (locale, device), files in self.outputs.items()},
             "feature_graphics": self.features,
+            "creative_assets": {f"{locale}/{name}": r for (locale, name), r in self.creatives.items()},
             "contact_sheets": [str(s) for s in getattr(self, "sheets", [])],
             "seconds": round(seconds, 1),
             "renders": render_count,
@@ -2032,6 +2456,10 @@ class Job:
             issues = self.report.for_image(locale, "feature", "feature")
             issue_text = "; ".join(f"{i['level']}: {i['message']}" for i in issues if i["level"] != "info") or "—"
             lines.append(f"| {locale} | feature | — | feature | {record['layout']} | — | — | {issue_text} |")
+        for (locale, name), record in self.creatives.items():
+            issues = self.report.for_image(locale, name, f"creative-{name}")
+            issue_text = "; ".join(f"{i['level']}: {i['message']}" for i in issues if i["level"] != "info") or "—"
+            lines.append(f"| {locale} | creative | — | {name} | {record['layout']} | — | — | {issue_text} |")
         other = [i for i in rep.items if i["slide"] in ("set", "theme", "network")]
         if other:
             lines += ["", "## Set-level", ""]
@@ -2069,6 +2497,10 @@ class Job:
             target = self.cfg.export_dir / locale
             target.mkdir(parents=True, exist_ok=True)
             shutil.copy2(record["path"], target / Path(record["path"]).name)
+        for (locale, name), record in self.creatives.items():
+            target = self.cfg.export_dir / locale / "creative"
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(record["path"], target / f"{name}.png")
 
 
 # --------------------------------------------------------------------------- #
@@ -2076,7 +2508,7 @@ class Job:
 # --------------------------------------------------------------------------- #
 
 def process_files(file_paths, locales, slides, devices, output_format, skip_feature_graphic, export, strict,
-                  keep_html, browser, headers, background_path):
+                  keep_html, browser, headers, background_path, assets="", workers=1):
     out_root = os.environ.get("SCRIPT4ME_OUTPUT_DIR")
     if not out_root:
         out_root = str(Path.cwd() / "promo_output")
@@ -2084,7 +2516,7 @@ def process_files(file_paths, locales, slides, devices, output_format, skip_feat
     os.makedirs(out_root, exist_ok=True)
     params = {"locales": locales, "slides": slides, "devices": devices, "output_format": output_format,
               "skip_feature_graphic": skip_feature_graphic, "export": export, "keep_html": keep_html,
-              "browser": browser}
+              "browser": browser, "assets": assets, "workers": max(1, min(4, int(workers or 1)))}
     configs = [p for p in file_paths if p.lower().endswith(".json")]
     images = [p for p in file_paths if not p.lower().endswith(".json")]
     jobs = [load_config(p) for p in configs] if configs else [quick_config(images, headers, background_path)]

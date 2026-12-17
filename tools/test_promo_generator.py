@@ -1,6 +1,9 @@
 """Test exports and QA without requiring Chrome."""
 import importlib.util
+import os
 import shutil
+import threading
+import time
 from io import BytesIO
 from pathlib import Path
 
@@ -92,3 +95,91 @@ def test_hook_comparison_at_measured_width(tmp_path):
     subprocess.run(cmd, check=True)
     html = out.read_text()
     assert html.count('width="139"') == 7 and "Play &lt;FR&gt;" in html
+
+
+def creative_cfg(tmp_path, assets, copy=None):
+    return promo.Config({"locales": ["fr"], "export_dir": "export", "creative_assets": assets,
+                         "copy": {"fr": copy or {}}}, tmp_path, "test")
+
+
+@pytest.mark.parametrize("assets", [{"banner": {"screens": ["a"]}}, {"header": {"layout": "hero", "screens": ["a"]}},
+                                    {"header": {}}])
+def test_creative_config_rejected(tmp_path, assets):
+    with pytest.raises(promo.PromoError, match="creative_assets"):
+        creative_cfg(tmp_path, assets)
+
+
+def test_creative_specs_and_layers_keep_the_message_in_the_safe_area():
+    for name, spec in promo.CREATIVE.items():
+        (w, h), (x, y, sw, sh) = spec["size"], spec["safe"]
+        assert 0 < x and x + sw < w and 0 < y and y + sh < h and x * 2 + sw == w
+        main = promo.creative_layers("creative_split", {"screens": ["a", "b", "c"]}, spec)[-1]
+        assert main["screen"] == "a" and 0.5 < main["x"] < 1 and main["y"] + main["h"] / 2 == pytest.approx(0.5)
+        sides = promo.creative_layers("creative_center", {"screens": ["a", "b"]}, spec)
+        assert sides[0]["x"] > 1 and sides[1]["x"] < 0  # auxiliary area only
+
+
+def test_creative_render_is_opaque_png_and_exported(tmp_path):
+    cfg = creative_cfg(tmp_path, {"header": {"layout": "creative_custom", "copy": "header"}},
+                       {"header": {"headline": "Télécharger sur Google Play 5 €"}})
+    obj = promo.Job(cfg, {"assets": "creative", "output_format": "jpg"}, tmp_path)
+    # the same document twice with different metrics: exercise the checks, not the cache
+    obj.cache = promo.NoCache()
+    png = BytesIO()
+    Image.new("RGBA", (3840, 1646), (9, 9, 9, 90)).save(png, "PNG")
+    inside = {"id": "header", "overflow": False, "headlinePx": 100, "headlineMin": 50, "headlineLines": 1,
+              "subPx": 0, "subLines": 0, "ink": [1200, 600, 400, 200]}
+
+    class FakeRenderer:
+        ink = inside
+
+        def render(self, *_):
+            return png.getvalue(), png.getvalue(), {"texts": [self.ink]}, {}
+
+    try:
+        assert obj.devices == []
+        obj.render_creative(FakeRenderer(), "fr", "header")
+        assert obj.report.count("error") == 0
+        obj.set_checks()
+        assert obj.report.count("warning") == 2  # price and other platform
+        FakeRenderer.ink = {**inside, "ink": [900, 600, 400, 200]}
+        obj.render_creative(FakeRenderer(), "fr", "header")
+        assert "safe area" in obj.report.items[-1]["message"]
+        obj.creative_sheet(obj._ui_font(20))
+        obj.report.items.clear()
+        obj.export()
+    finally:
+        shutil.rmtree(obj.work, ignore_errors=True)
+    with Image.open(cfg.export_dir / "fr/creative/header.png") as image:
+        assert image.mode == "RGB" and image.size == (3840, 1646) and image.format == "PNG"
+
+
+def test_render_cache_issues_are_those_of_one_thread_only():
+    report = promo.Report()
+    with report.capture() as mine:
+        report.warn("fr", "a", "mine")
+        other = threading.Thread(target=lambda: report.warn("de", "b", "theirs"))
+        other.start()
+        other.join()
+    assert [i["message"] for i in mine] == ["mine"]
+    assert [i["message"] for i in report.items] == ["mine", "theirs"]
+
+
+def test_prepared_files_give_the_same_url_in_every_run(tmp_path):
+    source = tmp_path / "screen.png"
+    Image.new("RGB", (40, 80), "red").save(source)
+    urls = []
+    for run in ("run1", "run2"):
+        assets = promo.Assets(tmp_path / run)
+        urls.append(assets.screen(source, [0, 0, 1, 0.5])[0])
+    assert urls[0] == urls[1]
+
+
+def test_render_cache_prunes_entries_nothing_used(tmp_path):
+    old, recent = tmp_path / "old", tmp_path / "recent"
+    old.mkdir()
+    recent.mkdir()
+    past = time.time() - (promo.CACHE_DAYS + 1) * 86400
+    os.utime(old, (past, past))
+    promo.RenderCache(tmp_path, "salt")
+    assert recent.is_dir() and not old.exists()

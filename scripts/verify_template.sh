@@ -108,6 +108,16 @@ else
   exit 1
 fi
 
+# -- 3b2. Listing completeness check (store-listing skill; pytest via uv) -------
+step "store listing status tests (tools/test_listing_status.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' \
+       pytest -q -p no:cacheprovider tools/test_listing_status.py ); then
+  ok "listing status tests passed"
+else
+  fail "listing status tests failed."
+  exit 1
+fi
+
 # -- 3c. Play listing API tool unit tests (scripts/fplay.py; fake client) ------
 step "Play listing tool unit tests (tools/test_fplay.py)..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with pillow --with 'pyyaml>=6' \
@@ -121,7 +131,7 @@ fi
 # -- 3d. App Store search script unit tests (app-store-aso skill; no network) ---
 step "App Store search and metadata tests..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \
-       pytest -q -p no:cacheprovider tools/test_itunes_search.py tools/test_validate_metadata.py ); then
+       pytest -q -p no:cacheprovider tools/test_itunes_search.py tools/test_validate_metadata.py tools/test_store_products.py ); then
   ok "itunes_search tests passed"
 else
   fail "itunes_search tests failed."

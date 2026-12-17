@@ -71,7 +71,8 @@ def promote(pairs, stage):
 
 def build(cfg, mode, stage, report):
     film, work = cfg.film_dir, cfg.work
-    video, out = film / "video", film / "out"
+    # a translated film (<film>/fr) may link to the first film's video folder
+    video, out = (film / "video").resolve(), film / "out"
     args = ["--film", film, "--work", work, "--cap", cfg.cap]
 
     def step(label, action):
@@ -159,6 +160,9 @@ def build(cfg, mode, stage, report):
     preview = mode == "preview"
     silent = stage / "video.mp4"
     master = stage / "master.mp4"
+    if not preview:
+        # minutes cheaper than the render: text that is too short fails here
+        script("readability and layout", "qa/readcheck.py")
     run("render", *render, silent, "--codec=h264", "--muted", *options,
         *(["--scale=0.5", "--crf=25"] if preview else ["--crf=14"]), cwd=video)
     run("mux", *ff, "-i", silent, "-i", work / "soundtrack.wav", "-map", "0:v", "-map", "1:a",
@@ -168,7 +172,6 @@ def build(cfg, mode, stage, report):
         return
     run("master QA", sys.executable, "-I", ROOT / "qa/check_film.py", master, "--expected",
         str(duration), "--edl", work / "edl.json")
-    script("readability and layout", "qa/readcheck.py")
     web, sheet = stage / "web.mp4", stage / "contact.jpg"
     run("web encode", *ff, "-i", master, "-c:v", "libx264", "-preset", "slow", "-crf", "22",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", web)

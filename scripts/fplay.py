@@ -71,6 +71,11 @@ except ImportError as _exc:  # pragma: no cover
     print("fplay: missing dependency (%s); run via scripts/fplay.sh" % _exc, file=sys.stderr)
     sys.exit(2)
 
+# The generated app ships the inventory skill but not the Play API tool.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/store-listing/scripts"))
+from play_listing_config import ConfigError, DEFAULT_IMAGE_DIRS, LABEL, LOCALE_RE, SCREENSHOT_TYPES, image_dirs
+sys.path.pop(0)
+
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
 DEFAULT_KEY = "~/.config/flutterforge/play-service-account.json"
 CONFIG_NAME = "play_listing.yaml"
@@ -93,14 +98,7 @@ SECTION_NAMES = {"title": "APP NAME (max 30)", "shortDescription": "SHORT DESCRI
 DIR_FILES = {"title": "title.txt", "shortDescription": "short_description.txt",
              "fullDescription": "full_description.txt", "video": "video.txt"}
 
-SCREENSHOT_TYPES = ("phoneScreenshots", "sevenInchScreenshots", "tenInchScreenshots",
-                    "tvScreenshots", "wearScreenshots")
 SINGLE_TYPES = ("featureGraphic", "icon")
-DEFAULT_IMAGE_DIRS = {"phone": "phoneScreenshots", "tablet7": "sevenInchScreenshots",
-                      "tablet10": "tenInchScreenshots"}
-LABEL = {"phoneScreenshots": "phone", "sevenInchScreenshots": "tablet7",
-         "tenInchScreenshots": "tablet10", "tvScreenshots": "tv", "wearScreenshots": "wear",
-         "featureGraphic": "feature", "icon": "icon"}
 IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 MAX_SCREENSHOTS = 8
 MAX_SIDE_RATIO = 2.3   # phone/tablet screenshots: long side <= 2.3 x short side
@@ -121,7 +119,6 @@ PROMO_RE = re.compile(
 CTA_RE = re.compile(
     r"\b(download|install|play|try|get it|t\u00e9l\u00e9charge[rz]?|installe[rz]?|essaye[rz]?|joue[rz]?)"
     r"\s+(now|today|maintenant|d\u00e8s maintenant|vite)\b", re.IGNORECASE)
-LOCALE_RE = r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*"
 CONFIG_KEYS = {"package", "listing", "images", "image_dirs", "feature_graphic", "icon",
                "locales", "key", "work_dir"}
 
@@ -168,12 +165,6 @@ class Out:
         return 0 if ok else 1
 
 
-class ConfigError(Exception):
-    def __init__(self, problems):
-        super().__init__("; ".join(problems))
-        self.problems = problems
-
-
 class AccessError(Exception):
     """No usable credentials (exit 3)."""
 
@@ -218,20 +209,10 @@ class Cfg:
         self.images = data.get("images")
         if self.images is not None and (not isinstance(self.images, str) or "{locale}" not in self.images):
             problems.append("config images: expected a path containing {locale}")
-        dirs = data.get("image_dirs")
-        self.image_dirs = dict(DEFAULT_IMAGE_DIRS)
-        if dirs is not None:
-            if not isinstance(dirs, dict):
-                problems.append("config image_dirs: expected a mapping folder -> image type")
-            else:
-                self.image_dirs = {}
-                for folder, kind in dirs.items():
-                    if kind not in SCREENSHOT_TYPES:
-                        problems.append("config image_dirs.%s: %s is not one of %s"
-                                        % (folder, kind, ", ".join(SCREENSHOT_TYPES)))
-                    self.image_dirs[str(folder)] = kind
-                if len(set(self.image_dirs.values())) != len(self.image_dirs):
-                    problems.append("config image_dirs: two folders map to the same image type")
+        try:
+            self.image_dirs = image_dirs(data.get("image_dirs"))
+        except ConfigError as exc:
+            problems.extend(exc.problems)
         self.singles = {"featureGraphic": data.get("feature_graphic", "feature_graphic.png"),
                         "icon": data.get("icon")}
         for kind, name in self.singles.items():
@@ -551,8 +532,9 @@ class PlayClient:
     def validate(self, edit):
         self._x(self.edits.validate(packageName=self.pkg, editId=edit))
 
-    def commit(self, edit, not_sent_for_review=False):
-        kw = {"changesInReviewBehavior": "ERROR_IF_IN_REVIEW"}
+    def commit(self, edit, not_sent_for_review=False, cancel_in_review=False):
+        kw = {"changesInReviewBehavior": "CANCEL_IN_REVIEW_AND_SUBMIT" if cancel_in_review
+              else "ERROR_IF_IN_REVIEW"}
         if not_sent_for_review:
             kw["changesNotSentForReview"] = True
         self._x(self.edits.commit(packageName=self.pkg, editId=edit, **kw))
@@ -832,7 +814,10 @@ def cmd_push(ctx):
         client.validate(edit)
         if args.validate_only:
             return out.summary(changed=len(plan), text=texts, image_sets=imgs, committed="no(validate-only)")
-        client.commit(edit, not args.submit)
+        if args.cancel_in_review:
+            client.commit(edit, cancel_in_review=True)
+        else:
+            client.commit(edit, not args.submit)
         state["open"] = False
     return out.summary(changed=len(plan), text=texts, image_sets=imgs, committed="yes",
                        review="sent" if args.submit else "not-sent")
@@ -944,6 +929,9 @@ def build_parser():
             sp.add_argument("--validate-only", action="store_true",
                             help="upload and validate, then discard the edit")
             _review_options(sp)
+            sp.add_argument("--cancel-in-review", action="store_true",
+                            help="with --submit: cancel the review in progress and resubmit "
+                                 "everything together (the review starts over)")
     sp = sub.add_parser("pull", parents=[common])
     sp.add_argument("--out", help="destination dir (default <work_dir>/live)")
     sp = sub.add_parser("notes", parents=[common])
@@ -972,6 +960,9 @@ def main(argv=None):
         return out.summary(code=2)
     if getattr(args, "submit", False) and getattr(args, "draft", False):
         out.err("--submit and --changes-not-sent-for-review exclude each other")
+        return out.summary(code=2)
+    if getattr(args, "cancel_in_review", False) and not args.submit:
+        out.err("--cancel-in-review requires --submit")
         return out.summary(code=2)
     root = Path(args.root or os.getcwd()).resolve()
     try:

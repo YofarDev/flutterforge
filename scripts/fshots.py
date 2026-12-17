@@ -4,7 +4,7 @@
 Every subcommand prints only problem lines (`ERR <cmd> ...`, `WARN <cmd> ...`
 with -v; otherwise warnings are counted) and one final line
 `FSHOTS <cmd> ok|fail key=value ...`.
-Exit codes: 0 ok, 1 problems, 2 usage/config, 3 simulator busy.
+Exit codes: 0 ok, 1 problems, 2 usage/config, 3 simulator or emulator busy.
 
 Commands: capture, render, copy-parents, qa, accept, diff, sheet, copy-check,
 kit, refresh, status.
@@ -21,6 +21,9 @@ Config reference: `store_shots.yaml` at the app root (override with --config).
     devices:                                # capture/render order = this order
       iphone: {simulator: "ASC 6.9", udid: ..., size: [1320, 2868],
                folder: iphone-6.9, promo: assets/appstore/promo/promo.json}
+      android: {avd: Medium_Phone, size: [1080, 1920], density: 420, folder: phone,
+                promo: assets/appstore/promo/promo-android.json}
+                              # fshots boots the emulator, sets `wm size`/density and receives the shots
                               # captures must match size; a foldable gets one entry per
                               # display, and capture sets the pose its size needs
     locales:                                # store locale -> app code + tier
@@ -43,6 +46,7 @@ import argparse
 import base64
 import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import logging
@@ -58,7 +62,9 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 try:
     import yaml
@@ -70,6 +76,11 @@ except ImportError as _exc:  # pragma: no cover
 SCRIPT_DIR = Path(__file__).resolve().parent
 logging.getLogger("fontTools").setLevel(logging.ERROR)
 TIERS = ("R", "C", "P")
+# what `render --assets` can select; the feature graphic is not installed by fshots
+RENDER_GROUPS = ("screenshots", "creative")
+# App Store creative assets of the promo's `creative_assets` (the generator holds the safe areas).
+CREATIVE_DIR = "creative"
+CREATIVE_SIZES = {"header": (3840, 1646), "search": (3840, 2560), "universal": (5244, 2950)}
 KNOWN_FIELDS = ("kicker", "headline", "sub", "labels")
 DEFAULT_FALLBACK = ["Avenir Next", "Helvetica Neue", "Arial", "sans-serif"]
 GENERIC_FAMILIES = {"serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui"}
@@ -229,6 +240,11 @@ class Promo:
     def slide_ids(self):
         return [s.get("id") for s in self.slides]
 
+    @property
+    def creative(self):
+        """App Store creative assets (header, search, universal) -> config."""
+        return self.data.get("creative_assets") or {}
+
     def expected_count(self):
         count = self.output.get("count")
         if count:
@@ -260,6 +276,11 @@ class Device:
         # flutter device id when the harness does not run on a simulator
         # (e.g. "macos": desktop with an emulated surface); never booted/shut down
         self.target = raw.get("target")
+        # an Android emulator fshots boots itself; `size` (and `density`) reshape it
+        self.avd = raw.get("avd")
+        self.density = raw.get("density")
+        if self.avd:
+            self.target = "emulator-%d" % EMULATOR_PORT
         self.size = tuple(int(v) for v in raw["size"])
         self.folder = str(raw["folder"])
         p = Path(str(raw["promo"]))
@@ -561,6 +582,47 @@ def booted_sims():
     return sims
 
 
+def available_sims():
+    """[(udid, name)] of the simulators that can boot, or None when simctl cannot say."""
+    try:
+        res = subprocess.run(["xcrun", "simctl", "list", "devices", "available", "-j"],
+                             capture_output=True, text=True)
+        data = json.loads(res.stdout or "")
+    except (OSError, json.JSONDecodeError):
+        return None
+    return [(d["udid"], d.get("name", d["udid"]))
+            for devs in (data.get("devices") or {}).values() for d in devs if d.get("isAvailable")]
+
+
+def resolve_sims(devices, out):
+    """Point each device at a simulator that can boot; False when one has none.
+
+    A UDID dies with its runtime (an Xcode update removes the old one): the simulator
+    recreated under the same name takes over, so no app config has to change."""
+    sims = available_sims() if any(d.udid for d in devices) else None
+    if sims is None:
+        return True  # nothing to check, or simctl is down: the boot will say so
+    ok = True
+    for dev in devices:
+        if not dev.udid or dev.udid in [u for u, _ in sims]:
+            continue
+        same = [u for u, name in sims if dev.simulator and name == dev.simulator]
+        if len(same) == 1:
+            out.warn("%s: simulator %s cannot boot, using %s (%s)" % (dev.key, dev.udid, dev.simulator, same[0]))
+            dev.udid = same[0]
+            continue
+        ok = False
+        name = dev.simulator or "ASC"
+        if same:
+            out.err("%s: simulator %s cannot boot and %d others are named %s: set its udid in the config"
+                    % (dev.key, dev.udid, len(same), name))
+        else:
+            out.err("%s: simulator %s (%s) is gone or its iOS runtime was removed. Recreate it under the same "
+                    "name: xcrun simctl create \"%s\" \"<device type of %dx%d>\" (types: xcrun simctl list "
+                    "devicetypes)" % (dev.key, name, dev.udid, name, dev.size[0], dev.size[1]))
+    return ok
+
+
 BOOT_TIMEOUT_S = 300
 
 
@@ -569,9 +631,9 @@ def sim_boot(udid, tries=2):
     for attempt in range(tries):
         subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True, text=True)
         try:
-            subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], capture_output=True,
-                           text=True, timeout=BOOT_TIMEOUT_S)
-            return True
+            # `boot` also fails on a booted simulator: only `bootstatus` tells
+            return subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], capture_output=True,
+                                  text=True, timeout=BOOT_TIMEOUT_S).returncode == 0
         except subprocess.TimeoutExpired:
             if attempt + 1 < tries:
                 sim_shutdown(udid)
@@ -580,6 +642,163 @@ def sim_boot(udid, tries=2):
 
 def sim_shutdown(udid):
     subprocess.run(["xcrun", "simctl", "shutdown", udid], capture_output=True, text=True)
+
+
+# --------------------------------------------------------------------------- #
+# the machine's one device slot
+# --------------------------------------------------------------------------- #
+
+@contextlib.contextmanager
+def device_slot(holder):
+    """One capture at a time on this machine, whatever the project: a second
+    one waits here. The lock dies with its process."""
+    folder = Path(os.environ.get("FSHOTS_LOCK_DIR")
+                  or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "flutterforge")
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "devices.lock", "a+", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.seek(0)
+            print("WARN capture waiting for the device slot, held by %s: do not kill or retry"
+                  % (fh.read().strip() or "another capture"), flush=True)
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.seek(0)
+        fh.truncate()
+        fh.write("%s pid=%d" % (holder, os.getpid()))
+        fh.flush()
+        yield
+
+
+# --------------------------------------------------------------------------- #
+# Android emulators
+# --------------------------------------------------------------------------- #
+
+EMULATOR_PORT = 5554
+
+
+def android_tool(folder, name):
+    """A tool of the Android SDK, or None."""
+    for sdk in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"),
+                Path.home() / "Library/Android/sdk"):
+        if sdk and (Path(sdk) / folder / name).is_file():
+            return str(Path(sdk) / folder / name)
+    return shutil.which(name)
+
+
+def adb(*args, timeout=30):
+    """Output of an adb command, or "" when it fails."""
+    tool = android_tool("platform-tools", "adb")
+    if not tool:
+        return ""
+    try:
+        res = subprocess.run([tool] + list(args), capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+def running_emulators():
+    """Serials of the emulators adb knows about."""
+    return [l.split()[0] for l in adb("devices").splitlines() if l.startswith("emulator-")]
+
+
+class Emulator:
+    """One headless emulator this run booted."""
+
+    def __init__(self, avd, log_path):
+        self.avd = avd
+        self.serial = "emulator-%d" % EMULATOR_PORT
+        self.log_path = Path(log_path)
+        self.proc = None
+
+    def boot(self):
+        """Start and wait for the package manager; returns a problem or None."""
+        tool = android_tool("emulator", "emulator")
+        if not tool:
+            return "Android emulator not found (set ANDROID_HOME)"
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.log_path, "w", encoding="utf-8") as log:
+            self.proc = subprocess.Popen(
+                [tool, "-avd", self.avd, "-port", str(EMULATOR_PORT), "-no-window", "-gpu", "host",
+                 "-no-snapshot", "-no-audio", "-no-boot-anim"], stdout=log, stderr=subprocess.STDOUT)
+        deadline = time.time() + BOOT_TIMEOUT_S
+        steady = 0
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                return "emulator %s died, see %s" % (self.avd, self.log_path)
+            up = (adb("-s", self.serial, "shell", "getprop", "sys.boot_completed") == "1"
+                  and adb("-s", self.serial, "shell", "pm", "path", "android"))
+            steady = steady + 1 if up else 0
+            if steady >= 6:  # the system still restarts services just after boot
+                return None
+            time.sleep(5)
+        return "emulator %s did not boot within %ds, see %s" % (self.avd, BOOT_TIMEOUT_S, self.log_path)
+
+    def shape(self, size, density=None):
+        """Portrait at `size` pixels, so one AVD serves phone and tablet sets."""
+        for args in (("settings", "put", "system", "accelerometer_rotation", "0"),
+                     ("settings", "put", "system", "user_rotation", "0"),
+                     ("wm", "size", "%dx%d" % tuple(size)),
+                     ("wm", "density", str(density) if density else "reset")):
+            adb("-s", self.serial, "shell", *args)
+        time.sleep(10)  # the launcher and the status bar relayout
+
+    def stop(self):
+        adb("-s", self.serial, "shell", "wm", "size", "reset")
+        adb("-s", self.serial, "shell", "wm", "density", "reset")
+        adb("-s", self.serial, "emu", "kill")
+        if self.proc:
+            try:
+                self.proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+class BridgeHandler(BaseHTTPRequestHandler):
+    """An emulator does not see the Mac's files: the kit sends its shots here
+    and can read the harness fixtures under integration_test/."""
+
+    def do_PUT(self):
+        parts = unquote(self.path).split("/")[1:]
+        if len(parts) != 4 or parts[0] != "out" or not all(re.match(r"^\w[\w.-]*$", x) for x in parts[1:]):
+            self.send_error(403)
+            return
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length)
+        if len(body) != length:
+            self.send_error(400)
+            return
+        target = self.server.capture_dir.joinpath(*parts[1:])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+        self._answer(b"")
+
+    def do_GET(self):
+        path = unquote(self.path)
+        fixtures = (self.server.root / "integration_test").resolve()
+        target = (self.server.root / path[len("/repo/"):]).resolve()
+        if not path.startswith("/repo/") or fixtures not in target.parents or not target.is_file():
+            self.send_error(404)
+            return
+        self._answer(target.read_bytes())
+
+    def _answer(self, body):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_bridge(root, capture_dir):
+    """Serve on a free loopback port (10.0.2.2 from the emulator)."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BridgeHandler)
+    server.root, server.capture_dir = Path(root), Path(capture_dir)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 # --------------------------------------------------------------------------- #
@@ -786,7 +1005,7 @@ def marker_valid(cfg, code, dev):
     return not missing_shots(cfg.capture_dir / code / dev.key, cfg.shots)
 
 
-def flutter_cmd(cfg, dev, codes, shots):
+def flutter_cmd(cfg, dev, codes, shots, bridge=None):
     cmd = ["flutter", "test", cfg.harness, "-d", dev.udid or dev.target,
            "--dart-define=OUT=%s" % cfg.capture_dir,
            "--dart-define=LOCALES=%s" % ",".join(codes),
@@ -795,6 +1014,8 @@ def flutter_cmd(cfg, dev, codes, shots):
            "--dart-define=REPO=%s" % cfg.root]
     for k, v in cfg.defines.items():
         cmd.append("--dart-define=%s=%s" % (k, v))
+    if bridge:
+        cmd.append("--dart-define=FSHOTS_BRIDGE=http://10.0.2.2:%d" % bridge)
     return cmd
 
 
@@ -806,8 +1027,9 @@ def _fmt_time(seconds):
     return "%dm" % (seconds // 60) if seconds >= 60 else "%ds" % seconds
 
 
-def capture_device(ctx, dev, codes, shots, stats, live):
-    """Capture one device. `live`: simulators this run has booted and not shut down yet."""
+def capture_device(ctx, dev, codes, shots, stats, live, emulators):
+    """Capture one device. `live`: simulators this run has booted and not shut down
+    yet; `emulators`: the same for Android, AVD name -> Emulator."""
     cfg, a, out = ctx.cfg, ctx.args, ctx.out
     log_dir = cfg.work_dir / "logs" / dev.key
     unfiltered = not _csv(a.shots)
@@ -823,7 +1045,8 @@ def capture_device(ctx, dev, codes, shots, stats, live):
         booted = dev.udid in live and dev.udid in [udid for udid, _ in booted_sims()]
         live.add(dev.udid)  # also when the boot fails: it may be half up
         if not booted and sim_boot(dev.udid) is False:
-            problem = "simulator did not boot within %ds" % BOOT_TIMEOUT_S
+            problem = "simulator %s did not boot (refused, or not up within %ds): try " \
+                      "xcrun simctl boot %s" % (dev.simulator or "", BOOT_TIMEOUT_S, dev.udid)
         else:
             problem = sim_pose(dev.udid, dev.size)
         if problem:
@@ -831,7 +1054,27 @@ def capture_device(ctx, dev, codes, shots, stats, live):
             stats["total"] += len(codes)
             stats["done"] += len(done)
             return
-    _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered)
+    bridge = None
+    if todo and dev.avd:
+        emulator = emulators.get(dev.avd)
+        if emulator is None:
+            emulator = emulators[dev.avd] = Emulator(dev.avd, cfg.work_dir / "logs" / ("emulator-%s.log" % dev.avd))
+            problem = emulator.boot()
+            if problem:
+                emulators.pop(dev.avd).stop()  # the next device boots its own
+                out.err("%s: %s" % (dev.key, problem))
+                stats["total"] += len(codes)
+                stats["done"] += len(done)
+                return
+        emulator.shape(dev.size, dev.density)
+        bridge = start_bridge(cfg.root, cfg.capture_dir)
+    try:
+        _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered,
+                          bridge.server_port if bridge else None)
+    finally:
+        if bridge:
+            bridge.shutdown()
+            bridge.server_close()
 
 
 def stays_booted(dev, following):
@@ -843,7 +1086,8 @@ def stays_booted(dev, following):
             and following.size[0] * following.size[1] > dev.size[0] * dev.size[1])
 
 
-def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered):
+def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_dir, unfiltered,
+                      bridge=None):
     cfg, a, out = ctx.cfg, ctx.args, ctx.out
     attempt = 0
     stuck = set()
@@ -852,7 +1096,7 @@ def _capture_attempts(ctx, dev, codes, shots, stats, todo, done, failures, log_d
             stats["retries"] += 1
         splitter = LogSplitter(log_dir, append=attempt > 0)
         try:
-            rc, reason = run_process(flutter_cmd(cfg, dev, todo, shots), cfg.root, splitter.feed,
+            rc, reason = run_process(flutter_cmd(cfg, dev, todo, shots, bridge), cfg.root, splitter.feed,
                                      int(float(a.idle_timeout) * 60))
         finally:
             splitter.close()
@@ -908,7 +1152,7 @@ def cmd_capture(ctx):
         return out.summary(False)
     for d in devices:
         if not d.udid and not d.target:
-            out.err("config device %s: udid or target is required for capture" % d.key)
+            out.err("config device %s: udid, avd or target is required for capture" % d.key)
             return out.summary(False)
     pending = a.fresh or bool(_csv(a.shots)) or any(not marker_valid(cfg, c, d) for d in devices for c in codes)
     if not pending:
@@ -919,22 +1163,48 @@ def cmd_capture(ctx):
                       if find_capture(cfg.capture_dir / c / d.key, s))
         return out.summary(devices=len(devices), locales="%d/%d" % (n, n), shots=shots_n,
                            retries=0, time="0s", cached="yes")
-    sim_devices = [d for d in devices if d.udid]
-    try:
-        booted = booted_sims() if sim_devices else []
-    except OSError as exc:
-        out.err("simctl unavailable: %s" % exc)
+    if not resolve_sims(devices, out):
         return out.summary(False)
-    # fshots always shuts its simulators down, so any booted one (ASC ones
-    # included) is someone else's run or a leftover: one simulator at a time
-    for udid, name in booted:
+    hardware = any(d.udid or (d.target or "").startswith("emulator-") for d in devices)
+    with device_slot("%s capture" % cfg.root.name) if hardware else contextlib.nullcontext():
+        rc, stats = _capture_devices(ctx, devices, codes, shots, hardware)
+    if rc:
+        return rc
+    return out.summary(stats["done"] == stats["total"] and out.errors == 0,
+                       devices=len(devices), locales="%d/%d" % (stats["done"], stats["total"]),
+                       shots=stats["shots"], retries=stats["retries"],
+                       time=_fmt_time(int(time.time() - started)), logs=cfg.work_dir / "logs")
+
+
+def _capture_devices(ctx, devices, codes, shots, hardware):
+    """(exit code, stats), holding the device slot. A code means nothing ran."""
+    a, out = ctx.args, ctx.out
+    stats = {"retries": 0, "done": 0, "total": 0, "shots": 0}
+    try:
+        booted = booted_sims() if any(d.udid for d in devices) or any(d.avd for d in devices) else []
+    except OSError as exc:
+        if any(d.udid for d in devices):
+            out.err("simctl unavailable: %s" % exc)
+            return out.summary(False), stats
+        booted = []
+    # an emulator a device names as its `target` was booted for this run
+    wanted = {d.target for d in devices if not d.avd}
+    others = [s for s in running_emulators() if s not in wanted] if hardware else []
+    # fshots always shuts its devices down, so any booted one (ASC ones
+    # included) is someone else's run or a leftover: one at a time
+    for name in [n for _, n in booted] + others:
         if not a.shutdown_others:
             out.err("busy: %s booted (pass --shutdown-others if it is a leftover)" % name)
             out.summary(False)
-            return 3
+            return 3, stats
+    for udid, _ in booted:
         sim_shutdown(udid)
-    stats = {"retries": 0, "done": 0, "total": 0, "shots": 0}
-    live = set()
+    for serial in others:
+        adb("-s", serial, "emu", "kill")
+    deadline = time.time() + 60  # its port is free only once it is gone
+    while others and set(others) & set(running_emulators()) and time.time() < deadline:
+        time.sleep(2)
+    live, emulators = set(), {}
     old_handlers = {}
 
     def handler(signum, frame):
@@ -945,23 +1215,24 @@ def cmd_capture(ctx):
             old_handlers[sig] = signal.signal(sig, handler)
     try:
         for dev, following in zip(devices, devices[1:] + [None]):
-            capture_device(ctx, dev, codes, shots, stats, live)
+            capture_device(ctx, dev, codes, shots, stats, live, emulators)
             if dev.udid in live and not stays_booted(dev, following):
                 sim_shutdown(dev.udid)
                 live.discard(dev.udid)
+            if dev.avd in emulators and (following is None or following.avd != dev.avd):
+                emulators.pop(dev.avd).stop()
     except Interrupted:
         out.err("interrupted")
     finally:
-        # only simulators this run booted: another one could belong to another
+        # only devices this run booted: another one could belong to another
         # session (and this command refuses to start then)
         for udid in live:
             sim_shutdown(udid)
+        for emulator in emulators.values():
+            emulator.stop()
         for sig, h in old_handlers.items():
             signal.signal(sig, h)
-    return out.summary(stats["done"] == stats["total"] and out.errors == 0,
-                       devices=len(devices), locales="%d/%d" % (stats["done"], stats["total"]),
-                       shots=stats["shots"], retries=stats["retries"],
-                       time=_fmt_time(int(time.time() - started)), logs=cfg.work_dir / "logs")
+    return 0, stats
 
 
 # --------------------------------------------------------------------------- #
@@ -996,28 +1267,40 @@ def generator_path():
     return SCRIPT_DIR.parent / ".agents/skills/store-screenshots/scripts/app_store_promo_generator.py"
 
 
-def generator_cmd(engine, promo_path, locales, out_dir):
-    """Return (cmd, env_extra)."""
+def default_workers():
+    """Browsers rendering at once: each takes a core and about 400 MB."""
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def generator_cmd(engine, promo_path, locales, out_dir, params=None):
+    """Return (cmd, env_extra). `params`: extra generator parameters; empty ones are left out."""
     if engine == "auto":
         engine = "s4m" if shutil.which("s4m") else "uv"
     gen = generator_path()
     loc = ",".join(locales)
+    extra = [(k, str(v)) for k, v in (params or {}).items() if v]
     if engine == "s4m":
-        return ["s4m", "run", gen.name, str(promo_path), "--param", "locales=%s" % loc,
-                "--output-dir", str(out_dir)], {}
-    return (["uv", "run", "--no-project", "--python", "3.12", "--with", "pillow", "--with", "playwright",
-             "python", str(gen), str(promo_path), "--locales", loc],
-            {"SCRIPT4ME_OUTPUT_DIR": str(out_dir)})
+        cmd = ["s4m", "run", gen.name, str(promo_path), "--param", "locales=%s" % loc]
+        for k, v in extra:
+            cmd += ["--param", "%s=%s" % (k, v)]
+        return cmd + ["--output-dir", str(out_dir)], {}
+    cmd = ["uv", "run", "--no-project", "--python", "3.12", "--with", "pillow", "--with", "playwright",
+           "python", str(gen), str(promo_path), "--locales", loc]
+    for k, v in extra:
+        cmd += ["--%s" % k, v]
+    return cmd, {"SCRIPT4ME_OUTPUT_DIR": str(out_dir)}
 
 
-def run_generator(engine, promo_path, locales, out_dir, log_path):
+def run_generator(engine, promo_path, locales, out_dir, log_path, params=None, cache_dir=None):
     """Run the generator; returns the newest run dir (or None)."""
     if Path(out_dir).exists():
         shutil.rmtree(out_dir)
     Path(out_dir).mkdir(parents=True)
-    cmd, extra = generator_cmd(engine, promo_path, locales, out_dir)
+    cmd, extra = generator_cmd(engine, promo_path, locales, out_dir, params)
     env = dict(os.environ)
     env.update(extra)
+    if cache_dir:  # outside out_dir, which is emptied: a re-render does only what changed
+        env.setdefault("SCRIPT4ME_CACHE_DIR", str(cache_dir))
     env.pop("SCRIPT4ME_RUN_ID", None)
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "w", encoding="utf-8") as fh:
@@ -1055,24 +1338,36 @@ def qa_issues(run_dir):
     return errors, warnings
 
 
-def install_renders(cfg, dev, run_dir, locales, out):
+def install_renders(cfg, dev, run_dir, locales, out, assets=()):
     """Copy <run>/<locale>/*/NN_slide.png -> <out>/<version>/<locale>/<folder>/NN-slide.png."""
     count = 0
+    screens, creative = [not assets or group in assets for group in ("screenshots", "creative")]
     for loc in locales:
         sub = Path(run_dir) / loc
-        files = sorted(sub.glob("*/*.png")) if sub.is_dir() else []
-        if not files:
-            out.err("%s/%s: generator produced no images" % (dev.key, loc))
-            continue
-        if len(files) != dev.promo.expected_count():
-            out.err("%s/%s: incomplete render, expected %d images" % (dev.key, loc, dev.promo.expected_count()))
-            continue
-        dst = cfg.version_dir() / loc / dev.folder
-        if dst.exists():
-            shutil.rmtree(dst)
-        dst.mkdir(parents=True)
-        for f in files:
-            shutil.copy2(f, dst / f.name.replace("_", "-", 1))
+        if screens:
+            files = sorted(sub.glob("*/*.png")) if sub.is_dir() else []
+            if not files:
+                out.err("%s/%s: generator produced no images" % (dev.key, loc))
+                continue
+            if len(files) != dev.promo.expected_count():
+                out.err("%s/%s: incomplete render, expected %d images"
+                        % (dev.key, loc, dev.promo.expected_count()))
+                continue
+            dst = cfg.version_dir() / loc / dev.folder
+            if dst.exists():
+                shutil.rmtree(dst)
+            dst.mkdir(parents=True)
+            for f in files:
+                shutil.copy2(f, dst / f.name.replace("_", "-", 1))
+                count += 1
+        for name in dev.promo.creative if creative else ():  # <locale>/creative/<asset>.png, shared by every device
+            src = sub / ("creative_%s.png" % name)
+            if not src.is_file():
+                out.err("%s/%s: creative asset %s not rendered" % (dev.key, loc, name))
+                continue
+            target = cfg.version_dir() / loc / CREATIVE_DIR
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target / ("%s.png" % name))
             count += 1
     return count
 
@@ -1085,7 +1380,22 @@ def cmd_render(ctx):
     if not devices or not locs:
         out.err("nothing to render (devices/locales filter is empty)")
         return out.summary(False)
+    assets, slides = _csv(a.assets), _csv(a.slides)
+    bad = [g for g in assets if g not in RENDER_GROUPS]
+    if bad:
+        out.err("unknown --assets %s (use %s)" % (",".join(bad), ",".join(RENDER_GROUPS)))
+        return out.summary(False)
+    if assets == ["creative"]:
+        devices = [d for d in devices if d.promo.creative]
+        if not devices:
+            out.err("no device promo has creative_assets")
+            return out.summary(False)
+    # a slide selection is a preview: the generator numbers only what it renders
+    preview = bool(slides)
+    params = {"assets": ",".join(assets or (["screenshots"] if preview else [])), "slides": ",".join(slides),
+              "workers": a.workers or default_workers()}
     total_images = total_warn = 0
+    skipped = set()
     last_report = ""
     for dev in devices:
         r_locs = [l for l in locs if cfg.locales[l]["tier"] == "R"]
@@ -1099,7 +1409,8 @@ def cmd_render(ctx):
         if not gen_locs:
             continue
         work = cfg.work_dir / ("render-%s" % dev.key)
-        run = run_generator(a.engine, dev.promo_path, gen_locs, work, cfg.work_dir / ("render-%s.log" % dev.key))
+        run = run_generator(a.engine, dev.promo_path, gen_locs, work, cfg.work_dir / ("render-%s.log" % dev.key),
+                            params, cfg.work_dir / "cache")
         if run is None:
             out.err("%s: generator produced no run (see %s)" % (dev.key, cfg.work_dir / ("render-%s.log" % dev.key)))
             continue
@@ -1107,12 +1418,21 @@ def cmd_render(ctx):
         total_warn += warns
         for loc, slide, msg in errors:
             out.err("%s %s %s %s" % (dev.key, loc, slide, msg))
-        if not errors:
-            total_images += install_renders(cfg, dev, run, gen_locs, out)
+        # a locale with an error keeps its previous set; the others are installed.
+        # An error that names no locale of this run blocks them all.
+        failed = {loc for loc, _, _ in errors}
+        ready = [] if failed - set(gen_locs) else [l for l in gen_locs if l not in failed]
+        skipped.update(l for l in gen_locs if l not in ready)
+        if not preview:
+            total_images += install_renders(cfg, dev, run, ready, out, assets)
         if (run / "qa_report.md").is_file():
             last_report = run / "qa_report.md"
-    return out.summary(devices=len(devices), locales=len(locs), images=total_images,
-                       warnings=total_warn, report=last_report)
+    fields = OrderedDict(devices=len(devices), locales=len(locs), images=total_images, warnings=total_warn)
+    if skipped:
+        fields["not_installed"] = ",".join(l for l in locs if l in skipped)
+    if preview:
+        fields["preview"] = "not-installed"
+    return out.summary(report=last_report, **fields)
 
 
 # --------------------------------------------------------------------------- #
@@ -1137,10 +1457,13 @@ def cmd_copy_parents(ctx):
             shutil.copytree(src, dst)
             copied += sum(1 for _ in dst.rglob("*") if _.is_file())
             continue
-        for dev in ctx.devices():
-            s, d = src / dev.folder, dst / dev.folder
+        folders = [dev.folder for dev in ctx.devices()]
+        if any(dev.promo.creative for dev in ctx.devices()):
+            folders.append(CREATIVE_DIR)
+        for folder in folders:
+            s, d = src / folder, dst / folder
             if not s.is_dir():
-                out.err("%s/%s: parent folder missing: %s" % (loc, dev.folder, s))
+                out.err("%s/%s: parent folder missing: %s" % (loc, folder, s))
                 continue
             if d.exists():
                 shutil.rmtree(d)
@@ -1212,6 +1535,13 @@ def cmd_qa(ctx):
             for f in files:
                 n_ren += 1
                 check_image(f, dev.size, "%s/%s/%s" % (loc, dev.folder, f.name), out, "render")
+        for name in sorted({n for dev in devices for n in dev.promo.creative}):
+            f = cfg.version_dir() / loc / CREATIVE_DIR / ("%s.png" % name)
+            if not f.is_file():
+                out.err("missing %s/%s/%s.png" % (loc, CREATIVE_DIR, name))
+                continue
+            n_ren += 1
+            check_image(f, CREATIVE_SIZES.get(name, (0, 0)), "%s/%s/%s.png" % (loc, CREATIVE_DIR, name), out, "render")
     return out.summary(captures=n_cap, renders=n_ren, errors=out.errors, warnings=out.warnings)
 
 
@@ -1702,6 +2032,11 @@ def cmd_copy_check(ctx, font_index=None):
                            "layout": feature.get("layout", "feature_split"),
                            "text": {**(feature.get("text") or {}), "position": "left",
                                     "max_lines": feature.get("max_lines", 3)}})
+        for name, asset in promo.creative.items():
+            if asset.get("copy") and asset["copy"] not in [s.get("id") for s in slides]:
+                slides.append({"id": asset["copy"], "layout": "creative_%s" % name,
+                               "text": {"max_lines": asset.get("max_lines", 3), **(asset.get("text") or {}),
+                                        "position": "center"}})
         if primary and not isinstance(prim_data, dict):
             emit("err", "source %s: copy file missing or invalid in %s" % (primary, promo.copy_dir))
             prim_data = None
@@ -1978,6 +2313,9 @@ def build_parser():
     common.add_argument("--idle-timeout", type=float, default=12.0)
     common.add_argument("--retries", type=int, default=1)
     common.add_argument("--captures", default=None)
+    common.add_argument("--assets", default="")
+    common.add_argument("--slides", default="")
+    common.add_argument("--workers", type=int, default=0)
     common.add_argument("--engine", choices=("s4m", "uv", "auto"), default="auto")
     common.add_argument("--no-captures", action="store_true")
     common.add_argument("--noise-dh", type=int, default=3)

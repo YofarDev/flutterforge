@@ -122,7 +122,7 @@ def write_settings(cfg: FilmConfig):
     data = cfg.raw
     settings = {"fps": cfg.fps, "bpm": cfg.bpm, "size": OUTPUT_SIZE,
                 "aspect": data.get("clipAspect", [9, 16]), "wordmark": data.get("wordmark") or cfg.app,
-                "hook": data.get("hook", ""),
+                "lang": data.get("lang", "en"), "hook": data.get("hook", ""),
                 "suffix": data.get("brandSuffix", ""), "endLine": data.get("endLine", "")}
     path = cfg.film_dir / "video/src/data/settings.json"
     path.parent.mkdir(parents=True, exist_ok=True)
