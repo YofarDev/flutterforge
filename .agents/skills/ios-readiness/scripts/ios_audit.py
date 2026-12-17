@@ -471,12 +471,28 @@ def main():
                 xd = plistlib.load(fh)
             add("privacy-manifest", "INFO", "PrivacyInfo.xcprivacy present",
                 f"NSPrivacyTracking={xd.get('NSPrivacyTracking')}, "
+                f"{len(xd.get('NSPrivacyTrackingDomains') or [])} tracking domains, "
                 f"{len(xd.get('NSPrivacyAccessedAPITypes', []))} accessed API types, "
                 f"{len(xd.get('NSPrivacyCollectedDataTypes', []))} collected data types", "")
-            if has("google_mobile_ads") and pl("NSUserTrackingUsageDescription") and not xd.get("NSPrivacyTracking"):
-                add("privacy-tracking", "WARN", "App tracks (AdMob + ATT) but PrivacyInfo says NSPrivacyTracking=false",
+            # Valid combinations: Apple TN3181 (debugging an invalid privacy manifest)
+            tracking, domains = xd.get("NSPrivacyTracking"), xd.get("NSPrivacyTrackingDomains")
+            if tracking and not domains:
+                add("privacy-tracking", "FAIL",
+                    "NSPrivacyTracking=true with "
+                    + ("no NSPrivacyTrackingDomains key (same risk as an empty list)" if domains is None
+                       else "an empty NSPrivacyTrackingDomains (invalid manifest, TN3181)"),
                     "ios/Runner/PrivacyInfo.xcprivacy",
-                    "Set NSPrivacyTracking true and answer 'used for tracking' in the App Privacy label")
+                    "No tracking domain to declare: set NSPrivacyTracking false and remove NSPrivacyTrackingDomains. "
+                    "Otherwise list the domains (no path, query or trailing slash); iOS blocks them when the user refuses tracking")
+            elif not tracking and domains:
+                add("privacy-tracking", "FAIL",
+                    "NSPrivacyTracking is not true but NSPrivacyTrackingDomains has entries (invalid manifest, TN3181)",
+                    f"ios/Runner/PrivacyInfo.xcprivacy: {len(domains)} domains",
+                    "Remove the NSPrivacyTrackingDomains key")
+            if has("google_mobile_ads") and "NSUserTrackingUsageDescription" in plist and not tracking:
+                add("privacy-tracking-label", "INFO", "AdMob + tracking prompt: the App Privacy label must declare tracking",
+                    pl("NSUserTrackingUsageDescription"),
+                    "Answer 'used for tracking' in the App Privacy label; the app manifest can keep NSPrivacyTracking false")
         except Exception as e:  # noqa
             add("privacy-manifest", "FAIL", "PrivacyInfo.xcprivacy unreadable", str(e), "Fix plist syntax")
         if "PrivacyInfo.xcprivacy" not in pbx_text:
