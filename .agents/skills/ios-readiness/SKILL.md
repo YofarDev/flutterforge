@@ -68,8 +68,8 @@ explainer** for it. UMP then shows GDPR form → ATT prompt; the app only needs
 (units are platform-specific).
 
 Privacy manifest — create `ios/Runner/PrivacyInfo.xcprivacy` (plist:
-`NSPrivacyTracking`, `NSPrivacyTrackingDomains`, `NSPrivacyCollectedDataTypes`,
-`NSPrivacyAccessedAPITypes` for APIs the app's own Swift code uses — usually
+`NSPrivacyTracking`, `NSPrivacyCollectedDataTypes`, `NSPrivacyAccessedAPITypes`
+for APIs the app's own Swift code uses — usually
 only `UserDefaults` CA92.1 if any) and add it to the Runner target. Adding a
 file to the Xcode project without opening Xcode (xcodeproj gem ships with
 CocoaPods):
@@ -78,7 +78,21 @@ CocoaPods):
 cd <app>/ios && ruby -e 'require "xcodeproj"; p=Xcodeproj::Project.open("Runner.xcodeproj"); t=p.targets.find{|x|x.name=="Runner"}; g=p.main_group["Runner"]; f=g.files.find{|x|x.path=="PrivacyInfo.xcprivacy"} || g.new_file("PrivacyInfo.xcprivacy"); t.resources_build_phase.add_file_reference(f, true); p.save'
 ```
 
-Then re-run the audit: the manifest must show as referenced.
+Tracking keys: by default set `NSPrivacyTracking` to false and leave out the
+`NSPrivacyTrackingDomains` key, even when the app shows AdMob ads after the ATT
+prompt. The App Privacy label is a separate answer: there, say "used for
+tracking". [TN3181](https://developer.apple.com/documentation/technotes/tn3181-debugging-invalid-privacy-manifest)
+makes these combinations invalid:
+
+- true with an empty domain list (treat a missing key as the same risk);
+- true with a badly formatted domain (no path, query or trailing slash);
+- false with domains listed.
+
+Set true only with the real tracking domains listed. Trade-off: iOS blocks
+those domains for users who refuse tracking, which could stop ads from loading.
+
+Then re-run the audit: the manifest must show as referenced, with no
+`privacy-tracking` FAIL.
 
 Dart-side fixes (Restore button, consent screen, account deletion, Sign in
 with Apple, ATT before ads) follow the app's own architecture

@@ -25,7 +25,9 @@ help and has not been run on one of the owner's apps yet: correct this section a
    Check with `asc web auth status`.
 2. `asc web privacy pull --app APP --out docs/app-store/privacy.json` gives the format, `asc web privacy catalog`
    the tokens. Write the answers from the code, the SDKs and `ios/Runner/PrivacyInfo.xcprivacy`: the two must agree
-   (linked or not, tracking), including crash data.
+   on the data types and linked or not, including crash data. Tracking is the exception: an app with AdMob and the
+   ATT prompt answers "used for tracking" here while its manifest keeps `NSPrivacyTracking` false. Never set it to
+   true just to match the label: without tracking domains that manifest is invalid (`ios-readiness`, privacy manifest).
 3. `plan`, show the owner the result in plain words, `apply`, `pull` again and compare.
 4. `publish --confirm` only after the owner's yes: it is public.
 

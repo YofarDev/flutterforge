@@ -17,6 +17,7 @@ Main sources:
 | --- | --- | --- |
 | SDK | Uploads need Xcode 26+ / iOS 26 SDK since 2026-04-28. **From April 2027: Xcode 27 / iOS 27 SDK and minimum iOS 15.** | upcoming-requirements, submitting |
 | Required-reason APIs | App + every SDK must declare approved reasons (privacy manifest). Errors ITMS-91053 (missing reason) / ITMS-91061 (SDK without manifest, UNVERIFIED codes). Keep plugins current: old pods lack manifests. | <https://developer.apple.com/support/third-party-SDK-requirements/> |
+| Privacy manifest tracking keys | Invalid: `NSPrivacyTracking` true with empty (or, same risk, missing) `NSPrivacyTrackingDomains`; true with a domain that has a path, query or trailing slash; false with domains listed. Default: false, no domains key. | <https://developer.apple.com/documentation/technotes/tn3181-debugging-invalid-privacy-manifest> |
 | Icon | 1024 px marketing icon, no alpha. | Xcode validation |
 | Usage strings | Every `NS*UsageDescription` a linked plugin may trigger must exist (image_picker → photo library + camera). Missing ones = automated rejection email. | <https://pub.dev/packages/image_picker> |
 | Bundle ID | Only `A-Z a-z 0-9 - .` — Android packages with `_` must get a different iOS id. Permanent once the app exists in ASC. | Apple bundle ID format (Xcode / Firebase reject `_`) |

@@ -138,6 +138,16 @@ else
   exit 1
 fi
 
+# -- 3d2. iOS readiness audit unit tests (ios-readiness skill; no Xcode needed) --
+step "iOS readiness audit tests (tools/test_ios_audit.py)..."
+if ( cd "$REPO_ROOT" && uv run --no-project --with pytest \
+       pytest -q -p no:cacheprovider tools/test_ios_audit.py ); then
+  ok "ios_audit tests passed"
+else
+  fail "ios_audit tests failed."
+  exit 1
+fi
+
 # -- 3e. UX audit skill unit tests (mobile-ux-audit scripts; no device needed) --
 step "UX audit skill unit tests (tools/test_mobile_ux_audit.py)..."
 if ( cd "$REPO_ROOT" && uv run --no-project --with pytest --with pillow \
