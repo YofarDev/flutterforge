@@ -5,6 +5,7 @@ stores: [play, appstore]              # default: the platforms the app has
 source_locale: {play: en-GB, appstore: en-US}  # --pilot uses only these, one per selected store
 publication: {play: live, appstore: prelaunch} # verify each storefront, independent of the draft
 # Quote Norwegian as "no" in every YAML file. Unquoted no becomes a boolean.
+# play_partial_locales: [fr-FR]  # scoped refresh only, verified existing Play locale
 locales:
   play: [en-GB, fr-FR, de-DE]         # default: the listing files of play_listing.yaml
   play_graphics: [en-GB, fr-FR]       # default: play (Play shows the default language's images otherwise)
@@ -30,6 +31,7 @@ ship: {}
   # landing: "2026-12-23 approved deployment to demo-site, revision abc123"
   # play_draft: "2026-12-23 approved en-GB text diff for com.example.demo"
   # appstore_draft: "2026-12-23 approved 1.0.0 metadata and placements, all listed locales"
+  # appstore_live: "2026-12-23 approved public promotionalText for live 1.0.0 en-US, diff abc123"
   # play_submit: "2026-12-24 approved the saved en-GB text draft for review"
   # appstore_submit: "2026-12-24 approved first version 1.0.0 with header and search assets"
 

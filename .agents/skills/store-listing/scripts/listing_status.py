@@ -41,7 +41,7 @@ sys.path.pop(0)
 IPHONE = {(1320, 2868), (1290, 2796), (1260, 2736)}  # the 6.9" set
 IPAD = {(2064, 2752), (2048, 2732)}
 DUO = [(1398, 2034), (2007, 2853)]
-HEADER, SEARCH, UNIVERSAL = (3840, 1646), [(3840, 2560), (1920, 1280)], (5244, 2950)
+HEADER, UNIVERSAL = (3840, 1646), (5244, 2950)
 IMAGE_EXT = {".png", ".jpg", ".jpeg"}
 ITEMS = ("play.text", "play.icon", "play.phone", "play.tablet7", "play.tablet10", "play.feature",
          "appstore.text", "appstore.urls", "appstore.iphone", "appstore.ipad", "appstore.duo",
@@ -57,7 +57,7 @@ HOW = {
 }
 STORES = ("play", "appstore")
 GATES = ("scope", "look", "final")
-SHIP = {"landing": None, "play_draft": "play", "appstore_draft": "appstore",
+SHIP = {"landing": None, "play_draft": "play", "appstore_draft": "appstore", "appstore_live": "appstore",
         "play_submit": "play", "appstore_submit": "appstore"}
 # Often forgotten and not provable from the files: {id: store it belongs to, None for any}
 EXTRAS = {"release_notes": None, "promo_video": "play", "play_alt_text": "play", "data_safety": "play",
@@ -67,7 +67,7 @@ EXTRAS = {"release_notes": None, "promo_video": "play", "play_alt_text": "play",
 IAP = r"^\s+(purchases_flutter|in_app_purchase|adapty_flutter|qonversion_flutter):"
 ADS = r"^\s+(google_mobile_ads|applovin_max|unity_ads_plugin|unity_levelplay_mediation|ironsource_mediation):"
 KEYS = {"stores", "source_locale", "locales", "paths", "waived", "gates", "extras", "decisions",
-        "publication", "ship"}
+        "publication", "ship", "play_partial_locales"}
 
 
 class Usage(Exception):
@@ -241,6 +241,10 @@ class Status:
         for store, state in self.publication.items():
             if state not in ("live", "prelaunch"):
                 raise Usage(f"store_listing.yaml: publication.{store} must be live or prelaunch")
+        self.partial_play = self.cfg.get("play_partial_locales", [])
+        check_locales(self.partial_play, "store_listing.yaml: play_partial_locales")
+        if self.partial_play and self.publication.get("play") != "live":
+            raise Usage("play_partial_locales requires publication.play: live")
         self.source = mapping("source_locale", STORES)
         for store, loc in self.source.items():
             check_locale(loc, f"store_listing.yaml: source_locale.{store}")
@@ -337,16 +341,25 @@ class Status:
 
         def text(loc):
             path = expand(self.root, listing, loc)
-            files = [path]
-            if path.is_dir():
-                files = [path / f for f in ("title.txt", "short_description.txt", "full_description.txt")]
-            return None if any(f.is_file() and f.stat().st_size for f in files) else ""
+            fields = play_config.read_listing(path)
+            if fields is None:
+                return ""
+            required = ("title", "shortDescription", "fullDescription")
+            if loc in self.partial_play:
+                if not any(fields.get(k) for k in required):
+                    return "no listing text"
+                required = [k for k in required if k in fields]
+            missing = [k for k in required if not fields.get(k)]
+            return "missing or empty " + ", ".join(missing) if missing else None
 
         self.per_locale("play.text", locales, text, where=listing)
 
         self.produced["play"] = lambda l: [expand(self.root, listing, l), *images(expand(self.root, imgs, l), True)]
 
-        icon = self.play_cfg.get("icon") or "icon.png"
+        configured = self.play_cfg.get("icon")
+        if configured is not None and not isinstance(configured, str):
+            raise Usage("play_listing.yaml: icon must be a file name or null")
+        icon = configured or "icon.png"
         candidates = [expand(self.root, imgs, l) / str(icon) for l in graphics]
         candidates += [self.root / "assets/icon/play_store_512.png"]
         hit = next((c for c in candidates if c.is_file()), None)
@@ -356,6 +369,14 @@ class Status:
         else:
             self.add("OK" if size == (512, 512) else "BAD", "play.icon",
                      f"{hit.relative_to(self.root)} {size and 'x'.join(map(str, size))}")
+
+        # fplay only uploads explicitly configured icons in selected listing locales.
+        if "play.icon" not in self.waived:
+            upload_locales = self.play_cfg.get("locales") or texts
+            staged = [l for l in graphics if configured and self.play_cfg.get("images")
+                      and l in upload_locales and (expand(self.root, imgs, l) / configured).is_file()]
+            self.add("STAGED" if staged else "WARN", "play.icon_upload",
+                     ", ".join(staged) if staged else "no icon staged for fplay (check images, icon and locales)")
 
         def shots(loc, device):
             files = images(expand(self.root, imgs, loc) / str(dirs[device]))
@@ -371,14 +392,12 @@ class Status:
                     return f"{f.name} has alpha"
                 if min(px) < 1080:
                     return f"{f.name} is {px[0]}x{px[1]} (short side under 1080)"
-            if device != "phone" and "phone" in dirs and loc in graphics[:2]:
+            if device != "phone" and "phone" in dirs:
                 phone = images(expand(self.root, imgs, loc) / str(dirs["phone"]))
-                if any(not info(f)[0] for f in phone):
-                    return None  # the phone check reports the unreadable file
                 hashes = {hashlib.sha256(p.read_bytes()).digest() for p in phone}
                 if any(hashlib.sha256(f.read_bytes()).digest() in hashes for f in files):
                     return "contains phone screenshots"
-                if phone and same_slides(files, phone):
+                if loc in graphics[:2] and phone and all(info(f)[0] for f in phone) and same_slides(files, phone):
                     return "the phone slides at another size, not tablet captures (only two locales compared: expect all)"
             return None
 
@@ -502,13 +521,18 @@ class Status:
             self.per_locale("appstore.ipad", locales, lambda l: shots(l, IPAD), where=pattern)
 
         def duo(loc):
-            n = [bool(shots(loc, {s}) is None) for s in DUO]
-            return None if all(n) else ("only one of the two displays" if any(n) else "")
+            results = [shots(loc, {size}) for size in DUO]
+            errors = [problem for problem in results if problem]
+            if errors:
+                return ", ".join(errors)
+            if "" in results:
+                return "" if results == ["", ""] else "only one of the two displays"
+            return None
 
         self.per_locale("appstore.duo", locales, duo, optional=True)
 
-        def creative(loc, sizes):
-            files = [(f, px, a) for f, px, a in sets[loc] if px in [*sizes, UNIVERSAL]]
+        def creative(loc, accepts):
+            files = [(f, px, a) for f, px, a in sets[loc] if px and (px == UNIVERSAL or accepts(px))]
             if not files:
                 return ""
             for f, px, alpha in files:
@@ -518,8 +542,12 @@ class Status:
                     return f"{f.name} must be a PNG"
             return None
 
-        self.per_locale("appstore.header", locales, lambda l: creative(l, [HEADER]), where=pattern)
-        self.per_locale("appstore.search", locales, lambda l: creative(l, SEARCH), where=pattern)
+        def search_size(px):
+            w, h = px
+            return 1920 <= w <= 3840 and 2 * w == 3 * h
+
+        self.per_locale("appstore.header", locales, lambda l: creative(l, lambda px: px == HEADER), where=pattern)
+        self.per_locale("appstore.search", locales, lambda l: creative(l, search_size), where=pattern)
 
     # ---- shared ----
     def landing(self):
@@ -643,7 +671,8 @@ def main(argv=None):
         print(f"{label} pending={pending} recorded={passed}")
 
     decisions("APPROVALS", GATES, status.gate_dates)
-    actions = [key for key, store in SHIP.items() if store in status.stores or
+    actions = [key for key, store in SHIP.items() if (store in status.stores and
+               (key != "appstore_live" or status.publication.get(store) == "live" or key in status.ship_dates)) or
                (store is None and not status.only_store and "landing" not in status.waived)]
     decisions("SHIP", actions, status.ship_dates)
     return 1 if open_items or extras else 0

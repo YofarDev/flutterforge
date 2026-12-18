@@ -57,8 +57,8 @@ Check once, and say in the audit what is missing. `$SKILL` below is this skill's
 | `asc` | `command -v asc` | fine pre-launch; the optional `asc metadata validate` and every push wait |
 
 - Repo layout: `metadata/app-info/<locale>.json` (name, subtitle, privacyPolicyUrl) and `metadata/version/<ver>/<locale>.json`
-  (description, keywords, promotionalText, supportUrl, marketingUrl; no `whatsNew` on a first version). Exactly one version
-  folder. Format is the `asc-metadata-sync` canonical layout; locale codes follow ASC (`en-US`, `fr-FR`, `de-DE`, `es-ES`,
+  (description, keywords, promotionalText, supportUrl, marketingUrl; no `whatsNew` on a first version). Select the target version
+  with `--version X.Y.Z` when validating multiple version folders. Format is the `asc-metadata-sync` canonical layout; locale codes follow ASC (`en-US`, `fr-FR`, `de-DE`, `es-ES`,
   `it`, `ja`, `ko`, `pt-BR`, `zh-Hans`).
 - Existing notes: `docs/app-store/listing-notes.md` (categories, keyword strategy, dropped claims), `docs/app-store/STATUS.md`,
   `docs/play-store/listing-*-aso.txt` (the Play copy is the source, rewritten for Apple fields).
@@ -192,10 +192,10 @@ each term longer than two characters, no minimum fill target. Open the descripti
    ```bash
    # Example for a subscription update. Adjust the flags for the actual app.
    uv run python -I "$SKILL/../app-store-release/scripts/validate_metadata.py" "$APP_REPO" \
-       --update --subscription --categories "$CATEGORIES"
+       --version "$VERSION" --update --subscription --categories "$CATEGORIES"
    ```
 
-   Point `APP_REPO` at the scratch root containing `metadata/`, set `CATEGORIES` to the comma-separated English category names and omit `--subscription` when inapplicable. The validator must check at least one locale, print `0 violations` and exit 0. Read every `WARN` (keyword bytes > 100, subtitle repeating a name word) and fix it
+   Set `VERSION` to the intended release and point `APP_REPO` at the scratch root containing `metadata/`, set `CATEGORIES` to the comma-separated English category names and omit `--subscription` when inapplicable. The validator must check at least one locale, print `0 violations` and exit 0. Read every `WARN` (keyword bytes > 100, subtitle repeating a name word) and fix it
    or say in the audit why it stays. It does not check: category words outside en-* locales (the localized category names),
    truthfulness, wrong-intent keywords. Those are sections 1 and 3.8. Optionally run `asc metadata validate --dir ./metadata`
    and the `asc-aso-audit` offline phase when `asc` is installed.

@@ -35,7 +35,8 @@ def app(tmp_path):
     write(tmp_path / "ios/Runner.xcodeproj/project.pbxproj", 'TARGETED_DEVICE_FAMILY = "1,2";')
     img(tmp_path / "assets/icon/play_store_512.png", (512, 512))
     for loc in LOCALES:
-        write(tmp_path / f"docs/play-store/listing-{loc}-aso.txt", "APP NAME")
+        write(tmp_path / f"docs/play-store/listing-{loc}-aso.txt",
+              "APP NAME\nDemo\nSHORT DESCRIPTION\nShort\nFULL DESCRIPTION\nFull")
         base = tmp_path / "docs/play-store/store-assets" / loc
         for device, size, color in (("phone", (1080, 1920), "red"), ("tablet7", (1080, 1920), "blue"),
                                     ("tablet10", (1440, 2560), "green")):
@@ -202,17 +203,17 @@ def test_locales_made_before_the_look_gate(app, capsys):
     write(app / "store_listing.yaml", gates % "")
     for f in app.rglob("*"):
         os.utime(f, (1_700_000_000, 1_700_000_000))  # 2023: a refresh of an existing listing
-    assert "WARN" not in state(app, capsys)[2]
+    assert "WARN   gates.look" not in state(app, capsys)[2]
     late = 1_797_000_000  # 2026-12-11
     os.utime(app / "docs/play-store/store-assets/en-GB/phone/00_a.png", (late, late))
-    assert "WARN" not in state(app, capsys)[2]
+    assert "WARN   gates.look" not in state(app, capsys)[2]
     os.utime(app / "docs/play-store/store-assets/fr-FR/phone/00_a.png", (late, late))
     out = state(app, capsys, "--locales", "en-GB")[2]
     warning = next(line for line in out.splitlines() if line.startswith("WARN   gates.look"))
     assert "play fr-FR" in warning and "appstore" not in warning
     write(app / "store_listing.yaml", gates % ", look: 2026-12-11 ok")
     out = state(app, capsys)[2]
-    assert "WARN" not in out and "APPROVALS pending=final recorded=scope,look" in out
+    assert "WARN   gates.look" not in out and "APPROVALS pending=final recorded=scope,look" in out
     write(app / "store_listing.yaml", EXTRAS + "gates: {scope: 2026-12-10}")
     assert "set source_locale.play" in state(app, capsys)[2]
 
@@ -349,9 +350,68 @@ def test_generated_app_can_run_its_copy_without_fplay(tmp_path):
     write(tmp_path / "store_listing.yaml", "stores: [play]\nsource_locale: {play: en-GB}")
     write(tmp_path / "play_listing.yaml", "listing: metadata/play/{locale}")
     write(tmp_path / "metadata/play/en-GB/title.txt", "Demo")
+    write(tmp_path / "metadata/play/en-GB/short_description.txt", "Short")
+    write(tmp_path / "metadata/play/en-GB/full_description.txt", "Full")
     dest = tmp_path / ".agents/skills/store-listing/scripts"
     shutil.copytree(SCRIPT.parent, dest, ignore=shutil.ignore_patterns("__pycache__"))
     result = subprocess.run(["uv", "run", "--no-project", str(dest / SCRIPT.name), "--pilot"],
                             cwd=tmp_path, text=True, capture_output=True)
     assert result.returncode == 1 and "OK     play.text" in result.stdout, result.stderr
     assert "PILOT  play=en-GB" in result.stdout and "ASSETS incomplete" in result.stdout
+
+
+def test_play_partial_text_requires_verified_live_locale(app, capsys):
+    write(app / "docs/play-store/listing-en-GB-aso.txt", "TITLE\nDemo")
+    code, items, out = state(app, capsys)
+    assert code == 1 and items["play.text"] == "BAD" and "shortDescription, fullDescription" in out
+    partial = "play_partial_locales: [en-GB]\n"
+    write(app / "store_listing.yaml", EXTRAS + partial)
+    assert state(app, capsys)[0] == 2
+    write(app / "store_listing.yaml", EXTRAS + partial + "publication: {play: live}")
+    assert state(app, capsys)[0] == 0
+    write(app / "docs/play-store/listing-en-GB-aso.txt", "TITLE\nDemo\nFULL DESCRIPTION\n  ")
+    assert state(app, capsys)[1]["play.text"] == "BAD"
+
+
+def test_play_icon_staging_is_separate(app, capsys):
+    cfg = app / "play_listing.yaml"
+    base = "listing: docs/play-store/listing-{locale}-aso.txt\nimages: docs/play-store/store-assets/{locale}\n"
+    write(cfg, base)
+    _, items, _ = state(app, capsys)
+    assert items["play.icon"] == "OK" and items["play.icon_upload"] == "WARN"
+    write(cfg, base + "icon: custom.png")
+    assert state(app, capsys)[1]["play.icon_upload"] == "WARN"
+    img(app / "docs/play-store/store-assets/en-GB/custom.png", (512, 512))
+    assert state(app, capsys)[1]["play.icon_upload"] == "STAGED"
+
+
+def test_third_graphics_locale_checks_phone_duplicates(app, capsys):
+    import shutil
+    base = app / "docs/play-store/store-assets"
+    shutil.copytree(base / "fr-FR", base / "it-IT")
+    shutil.copyfile(base / "it-IT/phone/00_a.png", base / "it-IT/tablet7/00_a.png")
+    write(app / "store_listing.yaml", EXTRAS + "locales: {play_graphics: [en-GB, fr-FR, it-IT]}")
+    code, items, out = state(app, capsys)
+    assert code == 1 and items["play.tablet7"] == "BAD" and "it-IT: contains phone" in out
+
+
+def test_invalid_duo_and_intermediate_search(app, capsys):
+    base = app / "assets/appstore/1.0.0/en-GB"
+    for i, size in enumerate(ls.DUO):
+        img(base / f"duo-{i}/01.png", size, mode="RGBA")
+    (base / "creative/universal.png").unlink()
+    img(base / "creative/header.png", ls.HEADER)
+    img(base / "creative/search.jpg", (3000, 2000))
+    code, items, out = state(app, capsys)
+    assert code == 1 and items["appstore.duo"] == "BAD" and "has alpha" in out
+    assert items["appstore.search"] == "OK"
+    img(base / "creative/search.jpg", (3000, 2001))
+    assert state(app, capsys)[1]["appstore.search"] == "PART"
+
+
+def test_live_approval_is_independent_of_apple_draft(app, capsys):
+    write(app / "store_listing.yaml", EXTRAS + """publication: {appstore: live}
+ship: {appstore_draft: '2026-12-14 approved 2.0 draft'}
+""")
+    out = state(app, capsys, "--store", "appstore")[2]
+    assert "SHIP pending=appstore_live,appstore_submit recorded=appstore_draft" in out

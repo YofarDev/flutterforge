@@ -1,6 +1,6 @@
 """Validate App Store listing metadata in asc canonical layout.
 
-Usage: uv run python -I validate_metadata.py <app_repo> (--first-release | --update) [--subscription]
+Usage: uv run python -I validate_metadata.py <app_repo> (--first-release | --update) [--version X.Y.Z] [--subscription]
            [--categories "Photo & Video,Graphics & Design"]
 Reads <repo>/metadata/app-info/<loc>.json and metadata/version/<ver>/<loc>.json.
 Checks limits, keyword rules (separators, dups, filler, overlap/plurals with
@@ -19,13 +19,20 @@ parser.add_argument("app_repo")
 release = parser.add_mutually_exclusive_group(required=True)
 release.add_argument("--first-release", action="store_true")
 release.add_argument("--update", action="store_true")
+parser.add_argument("--version", help="Target metadata version (required when multiple versions exist)")
 parser.add_argument("--categories", default="")
 parser.add_argument("--subscription", action="store_true")
 args = parser.parse_args()
 CATS = args.categories
 repo=os.path.abspath(args.app_repo); app=os.path.basename(repo)
 vers=sorted(glob.glob(repo+'/metadata/version/*/'))
-if len(vers)!=1: sys.exit(f'expected exactly one metadata/version/<ver>/ folder, found {vers}')
+if args.version is not None:
+    vers = [v for v in vers if os.path.basename(os.path.normpath(v)) == args.version]
+    if not vers:
+        sys.exit(f"missing metadata/version/{args.version}/")
+if len(vers) != 1:
+    sys.exit(f"select one metadata/version/<ver>/ folder with --version, found {vers}")
+print("VERSION", os.path.basename(os.path.normpath(vers[0])))
 locs=sorted(os.path.basename(f)[:-5] for f in glob.glob(repo+'/metadata/app-info/*.json'))
 if not locs:
     sys.exit('no locales found in metadata/app-info/')

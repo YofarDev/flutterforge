@@ -183,3 +183,15 @@ def test_render_cache_prunes_entries_nothing_used(tmp_path):
     os.utime(old, (past, past))
     promo.RenderCache(tmp_path, "salt")
     assert recent.is_dir() and not old.exists()
+
+
+def test_play_stress_run_excludes_native_tablets(tmp_path):
+    cfg = promo.Config({"locales": ["de-DE", "ar"], "fallback_locale": "en-GB",
+                        "output": {"devices": ["phone", "tablet7", "tablet10"]},
+                        "slides": [{"id": "hook"}]}, tmp_path, "stress")
+    job = promo.Job(cfg, {"devices": "phone"}, tmp_path)
+    try:
+        assert job.devices == ["phone"] and job.locales == ["de-DE", "ar"]
+        assert cfg.export_dir is None
+    finally:
+        shutil.rmtree(job.work, ignore_errors=True)

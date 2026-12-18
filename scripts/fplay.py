@@ -73,7 +73,8 @@ except ImportError as _exc:  # pragma: no cover
 
 # The generated app ships the inventory skill but not the Play API tool.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/store-listing/scripts"))
-from play_listing_config import ConfigError, DEFAULT_IMAGE_DIRS, LABEL, LOCALE_RE, SCREENSHOT_TYPES, image_dirs
+from play_listing_config import (ConfigError, DEFAULT_IMAGE_DIRS, LABEL, LOCALE_RE, SCREENSHOT_TYPES,
+                                 image_dirs, parse_listing_text, read_listing)
 sys.path.pop(0)
 
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
@@ -83,21 +84,8 @@ CONFIG_NAME = "play_listing.yaml"
 TEXT_FIELDS = ("title", "shortDescription", "fullDescription", "video")
 LIMITS = {"title": 30, "shortDescription": 80, "fullDescription": 4000}
 NOTES_LIMIT = 500
-HEADINGS = {
-    "APP NAME": "title",
-    "TITLE": "title",
-    "SHORT DESCRIPTION": "shortDescription",
-    "FULL DESCRIPTION": "fullDescription",
-    "PROMO VIDEO": "video",
-    "VIDEO": "video",
-}
-HEADING_RE = re.compile(
-    r"^(APP NAME|TITLE|SHORT DESCRIPTION|FULL DESCRIPTION|PROMO VIDEO|VIDEO)\s*(\([^)]*\))?\s*$")
 SECTION_NAMES = {"title": "APP NAME (max 30)", "shortDescription": "SHORT DESCRIPTION (max 80)",
                  "fullDescription": "FULL DESCRIPTION (max 4000)", "video": "VIDEO"}
-DIR_FILES = {"title": "title.txt", "shortDescription": "short_description.txt",
-             "fullDescription": "full_description.txt", "video": "video.txt"}
-
 SINGLE_TYPES = ("featureGraphic", "icon")
 IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 MAX_SCREENSHOTS = 8
@@ -248,27 +236,6 @@ class Cfg:
         return sorted(found)
 
 
-def parse_listing_text(text):
-    """Sections of a listing text file -> {field: value}. A heading counts once
-    per field, so a later 'TITLE' line inside the description stays text."""
-    fields, cur, buf = {}, None, []
-
-    def flush():
-        if cur is not None:
-            fields[cur] = "\n".join(buf).strip()
-
-    for raw in text.replace("\r\n", "\n").split("\n"):
-        m = HEADING_RE.match(raw.strip())
-        if m and HEADINGS[m.group(1)] not in fields and HEADINGS[m.group(1)] != cur:
-            flush()
-            cur, buf = HEADINGS[m.group(1)], []
-            continue
-        if cur is not None:
-            buf.append(raw.rstrip())
-    flush()
-    return fields
-
-
 def render_listing_text(listing):
     parts = []
     for field in TEXT_FIELDS:
@@ -277,19 +244,6 @@ def render_listing_text(listing):
             continue
         parts.append("%s\n%s\n" % (SECTION_NAMES[field], value))
     return "\n".join(parts)
-
-
-def read_listing(path):
-    if path.is_dir():
-        fields = {}
-        for field, name in DIR_FILES.items():
-            f = path / name
-            if f.is_file():
-                fields[field] = f.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
-        return fields
-    if path.is_file():
-        return parse_listing_text(path.read_text(encoding="utf-8"))
-    return None
 
 
 class Local:

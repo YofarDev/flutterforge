@@ -118,8 +118,9 @@ Localise the selected markets from `app-store-aso/references/target-languages.md
 keywords per locale (not a copy of en).
 
 Validate before any push. Choose exactly one flag from release history. Use `--first-release` for the first publication and `--update` for all later versions. Require at least one checked locale and zero violations.
+Set `VERSION` to the intended release, matching the store-listing inventory when used.
 For an update from the app root with `SKILL` pointing to this folder, run
-`uv run python -I "$SKILL/scripts/validate_metadata.py" . --update --categories "$CATEGORIES"`.
+`uv run python -I "$SKILL/scripts/validate_metadata.py" . --version "$VERSION" --update --categories "$CATEGORIES"`.
 Use English category names from `listing-notes.md`, comma-separated. Add `--subscription` where applicable. Read every warning.
 Drafts for review notes, privacy label and age rating live next to the metadata
 (`docs/app-store/listing-notes.md`); resolve every VERIFY item before Phase 5.

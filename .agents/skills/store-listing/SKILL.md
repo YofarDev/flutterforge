@@ -58,7 +58,10 @@ production. The modes guide the agent, and the same read-only CLI serves all thr
    (`scope=all`) covers the whole listing. Read every summary line.
 
    - `ASSETS` covers local files. Check sizes, counts, repeated phone slides, and warnings.
-     Inspect the images, links and claims yourself.
+     Inspect the images, links and claims yourself. Exact phone copies are checked in every Play
+     graphics locale. The slower visual similarity check samples the first two.
+   - `play.icon_upload` reports local staging separately from the source icon. A warning leaves
+     local preparation available. Resolve it before an intended icon upload.
    - `TODO` lists unsettled extras. Exit 1 means missing or invalid work or open extras,
      2 means usage or configuration error. Exit 0 covers the selected checks only.
    - `APPROVALS` tracks scope, look and final. `SHIP` lists recorded and pending actions.
@@ -120,6 +123,10 @@ new app. The example contains fictional decisions.
 - Set `source_locale` for each selected store using its own code. Quote Norwegian `"no"` in
   every YAML file, including `store_shots.yaml`. Set `publication` per store from the verified
   storefront. A draft or review does not make a new app live.
+- Play text needs a title and both descriptions. Only for a scoped refresh, list verified
+  existing Play locales in `play_partial_locales` when keeping omitted fields live. Confirm
+  each omitted value against the storefront and record the evidence. Remove the exception
+  after the refresh. Never include new locales, even when the app is live elsewhere.
 - Use the target version from `store_shots.yaml` for both App Store metadata and renders.
   Prefer `{version}` in custom image paths. Without a configured or pinned version, the script
   selects the newest numeric version across both trees. Check the printed version.
@@ -190,7 +197,9 @@ Record the outcome under `extras.featuring` and the history under `decisions.fea
    most often. Beside the promo config, write a temporary `promo-stress.json`: the same config with
    `"locales": ["de-DE", "ar"]`, `fallback_locale` set to the source locale, its own `copy_dir`
    holding quick drafts of those two languages, and no `export_dir`. Render it without `export`
-   (a minute or two): the source captures stand in, with a "not localised" warning. Fix the theme
+   and pass `--param devices=phone` for the Play stress run. The caption-free Play tablets
+   require native captures per locale and have no fallback. Review them in the source set.
+   Keep the configured Apple devices. Expect fallback warnings for the draft locales. Fix the theme
    until it holds. Use a fresh temporary output directory and clean up only those drafts,
    renders and the temporary config, including on failure. Keep the approved copy untouched.
 6. `listing_status.py --pilot` checks each store's own source. For a full pilot it must exit 0.
@@ -216,8 +225,12 @@ before the yes.
 
 ### 2 · Localise (scripts and cheap models)
 
-1. Listing text: Play from the approved source; App Store with `asc-localize-metadata`, but
-   keywords are researched per market, never translated.
+1. Translate the approved local Play and Apple sources. Research Apple keywords per market.
+   Use only the translation guidance from `asc-localize-metadata`. Write Apple results to
+   `metadata/app-info/<locale>.json` and `metadata/version/<version>/<locale>.json` using
+   the canonical fields in `asc-metadata-sync`. Preserve existing fields outside scope.
+   This phase works offline without ASC access. Skip remote downloads, .strings files and
+   uploads. Reserve all remote writes for separately approved SHIP actions.
 2. Captions, including feature, header and search copy: `store-screenshots`, "Caption
    translation", one batch of locales per agent, done when `fshots.sh copy-check` exits 0.
 3. Captures for the other locales in the background, then render. No agent watches them.
@@ -267,7 +280,8 @@ waiting for the film, and add the film when its master is approved.
 1. Run `listing_status.py` for all locales and the applicable validators. Use
    `$FORGE/scripts/fplay.sh check -v` for Play, `validate_metadata.py` and, for an app with purchases,
    `store_products.py check` as described in `app-store-release` for Apple, and `$FORGE/scripts/fshots.sh qa -v` and `copy-check` for the
-   configured sets. Use the Play promo's own `--config` for its caption check. Resolve failures
+   configured sets. Pass the inventory's printed version to `validate_metadata.py --version X.Y.Z`
+   and verify it matches the intended release. Use the Play promo's own `--config` for its caption check. Resolve failures
    in scope and report any outstanding work outside it.
 2. **Independent review** by a fresh agent that did not make the assets: every claim against the
    code, every caption against its image. Fix what it proves, then run step 1 again.
@@ -285,9 +299,24 @@ actions. Pending actions are informational, never a request to perform them.
 |---|---|---|
 | `landing` | Local preview and hosting target | Deploy first following `references/landing-page.md` and verify the live URLs |
 | `play_draft` | `fplay.sh diff` with the intended filters and Publishing overview | Follow `play-store-aso` and run `fplay.sh push --pending-checked` with those same filters |
-| `appstore_draft` | Version, locales, device sets, assets and placements | Follow the listing phase of `app-store-release` and `asc-metadata-sync/references/asset-library.md` for upload and placement |
+| `appstore_draft` | Editable draft version, metadata dry run, locales, device sets, assets and placements | Follow the listing phase of `app-store-release` and `asc-metadata-sync/references/asset-library.md` for upload and placement |
+| `appstore_live` | Live version, exact fields, before and after per locale, public effect | Apply only the approved live changes and verify them on the storefront |
 | `play_submit` | Saved draft, all pending changes and open extras | Follow “Submit for review” in `play-store-aso` |
 | `appstore_submit` | Version, draft and every review item, including creative assets | Validate with `app-store-release` and use the appropriate review flow below |
+
+**Apple metadata.** Resolve the target version ID and state. Before approval run
+`asc metadata push --app APP_ID --version X.Y.Z --platform IOS --dir ./metadata --dry-run`
+with the intended scope. Show the field diff. [Promotional text](https://developer.apple.com/app-store/product-page/)
+on a live version can change publicly without review. Treat changes to live versions and any
+other immediately public fields as `appstore_live`. Keep them out of draft approvals. Split mixed
+plans using selective review artifacts in `asc-metadata-sync`. If the effect is unclear, resolve
+it before writing. Recheck the target and diff before applying each approved plan.
+
+**Play icon.** For a new or changed icon, stage the approved `assets/icon/play_store_512.png`
+under the intended graphics locale folders and set `images` and `icon` in `play_listing.yaml`.
+Verify staged files match the approved source and check every intended locale in
+`play.icon_upload` and the filtered diff. Stop an intended icon push if any target is missing
+unless the live hash already matches. Leave unrelated icons untouched.
 
 **Play updates.** Check `tablet7`, `tablet10` and the feature graphic locally for each intended
 graphics locale. Confirm that `play_listing.yaml` includes the intended folders, file names and

@@ -55,3 +55,15 @@ def test_bad_update(repo, changes):
 def test_empty_repository(tmp_path):
     (tmp_path / "metadata/version/1").mkdir(parents=True)
     assert validate(tmp_path, "--first-release").returncode == 1
+
+
+def test_version_selection(repo):
+    root, path, data = repo
+    path.write_text(json.dumps(data))
+    old = root / "metadata/version/1.0"
+    old.mkdir()
+    (old / path.name).write_text("{}")
+    assert validate(root, "--first-release").returncode == 1
+    assert validate(root, "--first-release", "--version", "2.0").returncode == 0
+    assert validate(root, "--first-release", "--version", "1.0").returncode == 1
+    assert validate(root, "--first-release", "--version", "3.0").returncode == 1
